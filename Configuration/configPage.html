@@ -9,18 +9,36 @@
         <div class="content-primary">
             <form id="SubtitleCatConfigForm">
                 <div class="verticalSection">
-                    <h2>SubtitleCat</h2>
+                    <h2>SubtitleCat (with Thunder / Xunlei)</h2>
                     <p>
-                        Searches and downloads subtitles from
+                        Searches and downloads subtitles from <strong>Thunder (Xunlei)</strong> (CID file hash + name search) and
                         <a is="emby-linkbutton" href="https://www.subtitlecat.com" target="_blank" rel="noopener">subtitlecat.com</a>.
-                        This provider needs no account or API key.
+                        No account or API key required. You can set provider priority per library under <em>Dashboard → Libraries → Subtitles</em>.
                     </p>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnableThunder" />
+                        <span>Enable Thunder (Xunlei) subtitle source</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Uses video CID hash matching first for exact timing sync, with cleaned media-code/title fallback.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnableSubtitleCat" />
+                        <span>Enable SubtitleCat subtitle source</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Searches subtitlecat.com and prefers original subtitles over machine translations.
+                    </div>
+                </div>
                 <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="MaxCandidates">Max candidate titles per search</label>
-                    <input is="emby-input" type="number" id="MaxCandidates" min="1" max="20" label="Max candidate titles per search" />
+                    <label class="inputLabel inputLabelUnfocused" for="MaxCandidates">Max candidate titles per search (SubtitleCat)</label>
+                    <input is="emby-input" type="number" id="MaxCandidates" min="1" max="20" label="Max candidate titles per search (SubtitleCat)" />
                     <div class="fieldDescription">
-                        How many search-result titles to open and inspect per search. Lower is faster and gentler on subtitlecat.com; raise it if you often miss matches for ambiguously-named titles.
+                        How many subtitlecat.com search-result titles to open and inspect per search. Lower is faster and gentler on subtitlecat.com.
                     </div>
                 </div>
                 <div class="inputContainer">
@@ -58,6 +76,24 @@
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label>
+                        <input is="emby-checkbox" type="checkbox" id="SkipHardcodedChineseSuffixes" />
+                        <span>Skip automated Chinese downloads for files marked with -C / -UC / -CH</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Optional: skips scheduled Chinese subtitle downloads when the video filename already carries a hardcoded-Chinese marker such as -C, -UC, or -CH. Manual searches are never skipped.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="AllowParentFolderCodeFallback" />
+                        <span>Fall back to parent folder name for media-code extraction</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        When a video filename has no code (e.g. ABW-108-UC/1.mp4), inspect the immediate parent folder name to extract the media code.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
                         <input is="emby-checkbox" type="checkbox" id="ExcludeBadlyRated" />
                         <span>Drop results rated bad by users</span>
                     </label>
@@ -71,7 +107,7 @@
                         <span>Require strict title / episode / code matching</span>
                     </label>
                     <div class="fieldDescription checkboxFieldDescription">
-                        Requires whole-word title match, exact media code when detected, and matching season/episode for TV shows. Turn this off to see subtitlecat's raw unfiltered results.
+                        Requires whole-word title match, exact media code when detected, and matching season/episode for TV shows. Turn this off to see raw unfiltered results.
                     </div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
@@ -112,11 +148,15 @@
         function loadConfig(view) {
             Dashboard.showLoadingMsg();
             ApiClient.getPluginConfiguration(SubtitleCatConfig.pluginUniqueId).then(function (config) {
+                view.querySelector('#EnableThunder').checked = config.EnableThunder !== false;
+                view.querySelector('#EnableSubtitleCat').checked = config.EnableSubtitleCat !== false;
                 view.querySelector('#MaxCandidates').value = config.MaxCandidates;
                 view.querySelector('#RequestTimeoutSeconds').value = config.RequestTimeoutSeconds;
                 view.querySelector('#MaxPerLanguage').value = config.MaxPerLanguage;
                 view.querySelector('#ChineseVariantPreference').value = normalizeChineseVariant(config.ChineseVariantPreference);
                 view.querySelector('#SkipIfSubtitleExists').checked = config.SkipIfSubtitleExists !== false;
+                view.querySelector('#SkipHardcodedChineseSuffixes').checked = config.SkipHardcodedChineseSuffixes === true;
+                view.querySelector('#AllowParentFolderCodeFallback').checked = config.AllowParentFolderCodeFallback !== false;
                 view.querySelector('#ExcludeBadlyRated').checked = config.ExcludeBadlyRated;
                 view.querySelector('#RequireTitleTokenMatch').checked = config.RequireTitleTokenMatch;
                 view.querySelector('#PreferRequestedLanguageAsSource').checked = config.PreferRequestedLanguageAsSource;
@@ -134,11 +174,15 @@
                 var view = this.closest('#SubtitleCatConfigPage');
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(SubtitleCatConfig.pluginUniqueId).then(function (config) {
+                    config.EnableThunder = view.querySelector('#EnableThunder').checked;
+                    config.EnableSubtitleCat = view.querySelector('#EnableSubtitleCat').checked;
                     config.MaxCandidates = parseInt(view.querySelector('#MaxCandidates').value, 10) || 5;
                     config.RequestTimeoutSeconds = parseInt(view.querySelector('#RequestTimeoutSeconds').value, 10) || 15;
                     config.MaxPerLanguage = parseInt(view.querySelector('#MaxPerLanguage').value, 10) || 1;
                     config.ChineseVariantPreference = view.querySelector('#ChineseVariantPreference').value || 'PreferSimplified';
                     config.SkipIfSubtitleExists = view.querySelector('#SkipIfSubtitleExists').checked;
+                    config.SkipHardcodedChineseSuffixes = view.querySelector('#SkipHardcodedChineseSuffixes').checked;
+                    config.AllowParentFolderCodeFallback = view.querySelector('#AllowParentFolderCodeFallback').checked;
                     config.ExcludeBadlyRated = view.querySelector('#ExcludeBadlyRated').checked;
                     config.RequireTitleTokenMatch = view.querySelector('#RequireTitleTokenMatch').checked;
                     config.PreferRequestedLanguageAsSource = view.querySelector('#PreferRequestedLanguageAsSource').checked;

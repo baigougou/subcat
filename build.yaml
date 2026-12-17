@@ -1,16 +1,19 @@
 name: "SubtitleCat"
 guid: "f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31"
-version: "1.0.7.0"
+version: "1.1.0.0"
 targetAbi: "10.10.0.0"
 framework: "net8.0"
 owner: "baigougou"
-overview: "Search and download subtitles from subtitlecat.com."
-description: "A Jellyfin subtitle provider for subtitlecat.com. No account or API key required."
+overview: "Search and download subtitles from Thunder (Xunlei) and subtitlecat.com."
+description: "A Jellyfin subtitle plugin supporting Thunder (Xunlei) CID hash + name search and subtitlecat.com. No account or API key required."
 category: "Subtitles"
 artifacts:
   - "Jellyfin.Plugin.SubtitleCat.dll"
   - "HtmlAgilityPack.dll"
 changelog: |
+  ## v1.1.0.0
+  - Add Thunder (Xunlei) as a second built-in Jellyfin subtitle provider (`Thunder (Xunlei)`): calculates video CID hash (head/middle/tail 20 KB SHA-1) for exact time-synced matching first, falls back to cleaned code/title name search with strict accuracy gates, normalizes UTF-16/GB18030 subtitles to UTF-8, and shares duplicate-download protection with SubtitleCat.
+  - Full filename & code compatibility: strip ad/website prefixes (`hhd800.com@ABW-108.mp4`, `4k688.com@FC2-PPV-5022782.mp4`, `[Thz.la]ABW-108-UC.mp4`), normalize all FC2 formats (`FC2-PPV-xxxx`, `FC2-xxxx`, `FC2 PPV xxxx`, `FC2xxxx` + numeric fallback query), support tight suffixes (`ABW-108UC`, `ABW-108C`), 7-8 char numeric-prefix codes (`300MIUM-123`, `259LUXU-1234`, `200GANA-2500`), date-style codes (`010120-001`), parent-folder code fallback, all common video extensions (`.rmvb`, `.mpeg`, `.mpg`, `.vob`, `.3gp`, etc.), and optional automated skip for `-C`/`-UC`/`-CH` filenames.
   ## v1.0.7.0
   - Fix repeated subtitle downloads: preserve Jellyfin's requested language code (e.g. `chi` instead of replacing it with .NET's `zho`), map all ISO 639-2/B <-> ISO 639-2/T aliases, and skip automated searches when an equivalent-language local subtitle already exists next to the video or was downloaded recently (manual UI searches are never skipped).
   - Fix original-language detection for ISO 639-2/B requests: `Chinese` now matches `chi` properly so human-written Chinese originals get +3000 instead of -1500.

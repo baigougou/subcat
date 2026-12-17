@@ -1,20 +1,18 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Linq;
 
 namespace Jellyfin.Plugin.SubtitleCat.Util
 {
     /// <summary>
-    /// Builds an ordered, deduplicated list of search queries for subtitlecat.com.
+    /// Builds an ordered, deduplicated list of search queries for subtitle providers.
     ///
     /// Priority order:
-    /// 1. Verified catalog/JAV media code (e.g. "ABP-984", "FC2-PPV-1234567").
+    /// 1. Verified catalog/JAV/FC2 media code (e.g. "ABP-984", "FC2-PPV-4889513",
+    ///    plus the bare FC2 numeric ID "4889513" as a secondary FC2 fallback).
     /// 2. Latin/English title extracted from the video filename when Jellyfin's
-    ///    metadata title is non-Latin (subtitlecat.com primarily indexes English
-    ///    release titles, so "Inception 2010" finds dozens of results where
-    ///    "盗梦空间 2010" returns 0).
+    ///    metadata title is non-Latin.
     /// 3. Jellyfin metadata title (Series SxxExx for episodes, Name + Year for movies).
     /// 4. Clean title without year as a last-resort movie fallback.
     /// </summary>
@@ -26,20 +24,32 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             string? seriesName,
             int? season,
             int? episode,
-            int? year)
+            int? year,
+            bool allowParentFolderCodeFallback = true)
         {
             var queries = new List<string>();
-            var fileName = string.IsNullOrWhiteSpace(mediaPath) ? null : Path.GetFileNameWithoutExtension(mediaPath);
+            var cleanedFileStem = MediaCodeExtractor.CleanNoisePrefixes(mediaPath);
             var fileMeta = ReleaseMetadataParser.Parse(mediaPath);
-            var trimmedName = string.IsNullOrWhiteSpace(name) ? null : name.Trim();
+            var trimmedName = string.IsNullOrWhiteSpace(name)
+                ? null
+                : ReleaseMetadataParser.StripTrailingVariantSuffixes(MediaCodeExtractor.CleanNoisePrefixes(name));
             var trimmedSeries = string.IsNullOrWhiteSpace(seriesName) ? null : seriesName.Trim();
 
-            // 1. Media code (only genuine catalog codes; MediaCodeExtractor rejects
-            //    normal titles + years and codec tags like "Avatar 2009" / "HDR10").
-            var mediaCode = MediaCodeExtractor.Extract(fileName) ?? MediaCodeExtractor.Extract(trimmedName);
+            // 1. Media code (filename -> parent folder -> metadata name).
+            var mediaCode = MediaCodeExtractor.ExtractFromPath(mediaPath, allowParentFolderCodeFallback)
+                            ?? MediaCodeExtractor.Extract(name);
             if (!string.IsNullOrWhiteSpace(mediaCode))
             {
                 AddQuery(queries, mediaCode);
+
+                // For FC2, some subtitle uploads omit "PPV" or use spaces; searching
+                // by the 5-8 digit numeric ID is a clean secondary fallback (still
+                // gated by FC2 code verification in SubtitleRanker).
+                var fc2Digits = MediaCodeExtractor.ExtractFc2Digits(mediaCode);
+                if (!string.IsNullOrWhiteSpace(fc2Digits))
+                {
+                    AddQuery(queries, fc2Digits);
+                }
             }
 
             var effectiveSeason = season ?? fileMeta.Season;
@@ -92,7 +102,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                     AddQuery(queries, effectiveYear.HasValue ? $"{fileTitle} {effectiveYear.Value}" : fileTitle);
                 }
 
-                // Bare-title fallback without year in case uploads omit the year.
                 var bareFallback = preferFileTitleFirst
                     ? (fileTitle ?? trimmedName)
                     : (trimmedName ?? fileTitle);
@@ -102,12 +111,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 }
             }
 
-            if (queries.Count == 0 && !string.IsNullOrWhiteSpace(fileName))
+            if (queries.Count == 0 && !string.IsNullOrWhiteSpace(cleanedFileStem))
             {
-                AddQuery(queries, fileName);
+                AddQuery(queries, ReleaseMetadataParser.StripTrailingVariantSuffixes(cleanedFileStem));
             }
 
-            // Cap query plan to avoid excessive upstream requests on unmatched items.
             return queries.Take(4).ToList();
         }
 
@@ -123,8 +131,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return true;
             }
 
-            // If metadata is CJK (e.g. "盗梦空间") while the filename carries a Latin
-            // title (e.g. "Inception"), try the Latin title first on subtitlecat.com.
             return ReleaseMetadataParser.ContainsCjk(metadataTitle)
                    && !ReleaseMetadataParser.ContainsLatinLetters(metadataTitle)
                    && ReleaseMetadataParser.ContainsLatinLetters(fileTitle);

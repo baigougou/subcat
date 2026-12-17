@@ -24,12 +24,16 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
     {
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly ILogger<SubtitleCatProvider> _logger;
-        private readonly RecentDownloadTracker _recentDownloads = new();
+        private readonly RecentDownloadTracker _recentDownloads;
 
-        public SubtitleCatProvider(IHttpClientFactory httpClientFactory, ILogger<SubtitleCatProvider> logger)
+        public SubtitleCatProvider(
+            IHttpClientFactory httpClientFactory,
+            ILogger<SubtitleCatProvider> logger,
+            RecentDownloadTracker recentDownloads)
         {
             _httpClientFactory = httpClientFactory;
             _logger = logger;
+            _recentDownloads = recentDownloads;
         }
 
         /// <inheritdoc />
@@ -42,6 +46,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
         /// <inheritdoc />
         public async Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
         {
+            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            if (!config.EnableSubtitleCat)
+            {
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
+
             _logger.LogInformation(
                 "SubtitleCat: Search called. Name={Name}, SeriesName={SeriesName}, Season={Season}, Episode={Episode}, Year={Year}, Language={Language}, TwoLetter={TwoLetter}, IsAutomated={IsAutomated}",
                 request.Name,
@@ -53,10 +63,20 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 request.TwoLetterISOLanguageName,
                 request.IsAutomated);
 
-            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
             var mediaKey = LocalSubtitleDetector.ComputeMediaKey(request.MediaPath);
             var requestedLanguage = request.Language;
             var requestedTwoLetter = request.TwoLetterISOLanguageName;
+
+            if (request.IsAutomated
+                && config.SkipHardcodedChineseSuffixes
+                && LanguageMap.IsChineseCode(requestedLanguage ?? requestedTwoLetter)
+                && MediaCodeExtractor.HasHardcodedChineseSuffix(request.MediaPath))
+            {
+                _logger.LogInformation(
+                    "SubtitleCat: skipping automated search for {MediaPath}; filename carries a hardcoded-Chinese marker.",
+                    request.MediaPath);
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
 
             // Duplicate download guard for automated tasks (never blocks manual UI searches).
             if (request.IsAutomated && config.SkipIfSubtitleExists)
@@ -93,10 +113,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 request.SeriesName,
                 request.ParentIndexNumber,
                 request.IndexNumber,
-                request.ProductionYear);
+                request.ProductionYear,
+                config.AllowParentFolderCodeFallback);
 
             var localMeta = ReleaseMetadataParser.Parse(request.MediaPath);
-            var mediaCode = MediaCodeExtractor.Extract(request.MediaPath) ?? MediaCodeExtractor.Extract(request.Name);
+            var mediaCode = MediaCodeExtractor.ExtractFromPath(request.MediaPath, config.AllowParentFolderCodeFallback)
+                            ?? MediaCodeExtractor.Extract(request.Name);
             _logger.LogInformation(
                 "SubtitleCat: extracted media code = {MediaCode}; query plan = {Queries}",
                 mediaCode ?? "<none>",
@@ -129,7 +151,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var query = queries[queryIndex];
-                    var isCodeQuery = mediaCode != null && string.Equals(query, mediaCode, StringComparison.OrdinalIgnoreCase);
+                    var fc2Digits = MediaCodeExtractor.ExtractFc2Digits(mediaCode);
+                    var isCodeQuery = mediaCode != null
+                                      && (string.Equals(query, mediaCode, StringComparison.OrdinalIgnoreCase)
+                                          || (!string.IsNullOrWhiteSpace(fc2Digits)
+                                              && string.Equals(query, fc2Digits, StringComparison.OrdinalIgnoreCase)));
 
                     _logger.LogInformation(
                         "SubtitleCat: Search query #{Index}/{Total} ({Type}) = \"{Query}\"",

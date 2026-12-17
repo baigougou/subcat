@@ -2,16 +2,16 @@
   "category": "Subtitles",
   "guid": "f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31",
   "name": "SubtitleCat",
-  "description": "Search and download subtitles from subtitlecat.com.",
-  "overview": "Search and download subtitles from subtitlecat.com. No account or API key required.",
+  "description": "Search and download subtitles from Thunder (Xunlei) and subtitlecat.com.",
+  "overview": "Search and download subtitles from Thunder (Xunlei) CID/name search and subtitlecat.com. No account or API key required.",
   "owner": "baigougou",
   "repositoryUrl": "https://github.com/baigougou/subcat",
   "repositoryName": "baigougou/subcat",
-  "version": "1.0.7.0",
+  "version": "1.1.0.0",
   "targetAbi": "10.10.0.0",
   "framework": "net8.0",
   "status": "Active",
   "autoUpdate": false,
   "imageUrl": "",
-  "changelog": "1.0.7.0 - Fix duplicate downloads and significantly improve subtitle accuracy: echo Jellyfin's requested ISO 639-2/B language code (e.g. chi instead of zho), fix chi/zho equivalence for original-language scoring, add local subtitle & recent-download deduplication for automated tasks, fix MediaCodeExtractor false positives on normal movies/codecs, enforce strict media-code / TV SxxExx / whole-word title gates, extract English titles and release sync tags (BluRay/WEB-DL/release group) from MediaPath, add Chinese Simplified/Traditional preference, and validate downloaded SRT payloads."
+  "changelog": "1.1.0.0 - Add Thunder (Xunlei) subtitle provider (exact video CID hash matching + cleaned name fallback, UTF-16/GB18030-to-UTF-8 normalization, shared deduplication with SubtitleCat), strip ad/domain prefixes (e.g. hhd800.com@ABW-108, 4k688.com@FC2-PPV-5022782), add comprehensive FC2/date-code/alphanumeric-prefix/tight-suffix/extension compatibility, parent-folder media-code fallback, and optional skip toggle for -C/-UC hardcoded-Chinese filenames."
 }

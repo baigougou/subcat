@@ -93,5 +93,31 @@ namespace Jellyfin.Plugin.SubtitleCat.Configuration
         /// requests (such as "zh-TW" or "zh-CN") always honor the request.
         /// </summary>
         public ChineseVariant ChineseVariantPreference { get; set; } = ChineseVariant.PreferSimplified;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the Thunder (Xunlei) subtitle
+        /// source (CID hash + name search) is enabled.
+        /// </summary>
+        public bool EnableThunder { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the SubtitleCat subtitle
+        /// source is enabled.
+        /// </summary>
+        public bool EnableSubtitleCat { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether media-code extraction may
+        /// fall back to the immediate parent folder name when the video filename
+        /// itself does not contain a code (e.g. "ABW-108-UC/1.mp4").
+        /// </summary>
+        public bool AllowParentFolderCodeFallback { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether automated Chinese subtitle
+        /// downloads should skip files carrying hardcoded-Chinese filename markers
+        /// such as "-C", "-UC", or "-CH". Manual UI searches are never skipped.
+        /// </summary>
+        public bool SkipHardcodedChineseSuffixes { get; set; } = false;
     }
 }

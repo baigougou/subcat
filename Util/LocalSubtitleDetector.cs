@@ -187,7 +187,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
     /// codes or when SaveSubtitlesWithMedia is disabled and Jellyfin stores subtitles
     /// in its internal metadata directory instead of next to the video).
     /// </summary>
-    internal sealed class RecentDownloadTracker
+    public sealed class RecentDownloadTracker
     {
         private const int MaxEntries = 4096;
 

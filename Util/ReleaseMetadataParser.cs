@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -23,7 +22,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
     /// <summary>
     /// Structured metadata parsed from either a local video filename
-    /// (SubtitleSearchRequest.MediaPath) or a subtitlecat candidate title.
+    /// (SubtitleSearchRequest.MediaPath) or a subtitle candidate title.
     /// </summary>
     internal sealed class ReleaseMetadata
     {
@@ -81,7 +80,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex TechnicalCutoffPattern = new(
-            @"(?:(?<![A-Z0-9])(?:S\d{1,2}E\d{1,3}|\d{1,2}x\d{1,3}|2160p|1080p|1080i|720p|576p|480p|4K|UHD|BluRay|Blu-Ray|BDRip|BRRip|Remux|WEB-DL|WEBDL|WEBRip|WEB|HDTV|DVDRip|DVDSCR|HDRip|x264|x265|H\.?264|H\.?265|HEVC|AVC|10bit|8bit|HDR10\+?|HDR|DV|DoVi|DDP?\d|DD\d|AAC|AC3|DTS|FLAC|Atmos|TrueHD|PROPER|REPACK|EXTENDED|UNRATED|IMAX|INTERNAL|LIMITED)(?![A-Z0-9]))",
+            @"(?:(?<![A-Z0-9])(?:S\d{1,2}E\d{1,3}|\d{1,2}x\d{1,3}|2160p|1080p|1080i|720p|576p|480p|4K|8K|UHD|FHD|BluRay|Blu-Ray|BDRip|BRRip|Remux|WEB-DL|WEBDL|WEBRip|WEB|HDTV|DVDRip|DVDSCR|HDRip|x264|x265|H\.?264|H\.?265|HEVC|AVC|10bit|8bit|HDR10\+?|HDR|DV|DoVi|DDP?\d|DD\d|AAC|AC3|DTS|FLAC|Atmos|TrueHD|PROPER|REPACK|EXTENDED|UNRATED|IMAX|INTERNAL|LIMITED|UNCENSORED|DECENSORED|LEAKED|LEAK|HACKED|HACK)(?![A-Z0-9]))",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // Trailing release/subtitle/disc markers (e.g. "-uc", "-c", "-u", "-ch", "-ltx", "-cd1").
+        private static readonly Regex TrailingVariantSuffix = new(
+            @"(?:[-_.\s]+(?:uc|u|c|ch|chs|cht|cn|sub|ltx|uncensored|decensored|leak|leaked|hack|hacked|4k|8k|fhd|hd|sd|cd\d+|part\d+|disc\d+))+$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private static readonly Regex BracketedTagPattern = new(
@@ -92,7 +96,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
         {
             "dl", "rip", "ray", "x264", "x265", "h264", "h265", "hevc", "avc", "10bit", "hdr", "hdr10",
             "eng", "en", "zh", "cn", "tw", "cht", "chs", "chi", "zho", "jpn", "ja", "kor", "ko",
-            "orig", "sub", "subs", "srt", "co", "com", "net", "org", "tv", "hd", "sd", "4k", "uc", "u", "c",
+            "orig", "sub", "subs", "srt", "co", "com", "net", "org", "tv", "hd", "sd", "4k", "8k", "fhd",
+            "uc", "u", "c", "ltx", "leak", "hack", "uncensored",
         };
 
         public static ReleaseMetadata Parse(string? input)
@@ -102,7 +107,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return new ReleaseMetadata();
             }
 
-            var raw = ExtractStem(input.Trim());
+            var raw = MediaCodeExtractor.CleanNoisePrefixes(input);
             var (season, episode) = ParseSeasonEpisode(raw);
             var year = ParseYear(raw);
             var source = ParseSource(raw);
@@ -122,6 +127,21 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 ReleaseGroup = releaseGroup,
                 Editions = editions,
             };
+        }
+
+        /// <summary>
+        /// Strips trailing variant markers (such as "-uc", "-c", "-ltx", "-cd1")
+        /// from a raw title so fallback queries are not polluted by suffix tags.
+        /// </summary>
+        public static string StripTrailingVariantSuffixes(string? title)
+        {
+            if (string.IsNullOrWhiteSpace(title))
+            {
+                return string.Empty;
+            }
+
+            var cleaned = TrailingVariantSuffix.Replace(title.Trim(), string.Empty).Trim();
+            return string.IsNullOrWhiteSpace(cleaned) ? title.Trim() : cleaned;
         }
 
         public static bool ContainsCjk(string? text)
@@ -168,27 +188,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             return false;
         }
 
-        private static string ExtractStem(string text)
-        {
-            if (text.Contains('/') || text.Contains('\\'))
-            {
-                text = Path.GetFileName(text);
-            }
-
-            var ext = Path.GetExtension(text);
-            if (!string.IsNullOrEmpty(ext) && ext.Length <= 5)
-            {
-                var lower = ext.ToLowerInvariant();
-                if (lower is ".mkv" or ".mp4" or ".avi" or ".mov" or ".wmv" or ".m4v" or ".ts" or ".m2ts"
-                    or ".webm" or ".flv" or ".iso" or ".strm" or ".srt" or ".ass" or ".ssa" or ".vtt")
-                {
-                    text = Path.GetFileNameWithoutExtension(text);
-                }
-            }
-
-            return text;
-        }
-
         private static (int? Season, int? Episode) ParseSeasonEpisode(string text)
         {
             var match = SeasonEpisodeStandard.Match(text);
@@ -221,7 +220,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
         private static int? ParseYear(string text)
         {
-            // Prefer the last plausible year before technical tags (handles titles like "2001 A Space Odyssey 1968").
             var cutoff = TechnicalCutoffPattern.Match(text);
             var scope = cutoff.Success && cutoff.Index > 0 ? text.Substring(0, cutoff.Index) : text;
 
@@ -295,8 +293,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
         private static string? ParseReleaseGroup(string text)
         {
-            // Only look for a release group when the title has technical release tokens
-            // so we don't treat hyphenated movie titles ("Spider-Man") or media codes ("ABP-984") as groups.
             if (!TechnicalCutoffPattern.IsMatch(text))
             {
                 return null;
@@ -376,7 +372,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 }
             }
 
-            // Replace separators (dots, underscores, dashes) with spaces.
+            working = StripTrailingVariantSuffixes(working);
+
             var sb = new StringBuilder(working.Length);
             foreach (var ch in working)
             {

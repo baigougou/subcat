@@ -16,8 +16,8 @@ login, or API key needed — it scrapes the same search and download pages a bro
 
 ## What it does
 
-- Adds "SubtitleCat" as a selectable subtitle source in Jellyfin's per-library subtitle settings,
-  for both movies and TV episodes.
+- Adds **Thunder (Xunlei)** (CID file hash + name search) and **SubtitleCat** as selectable
+  subtitle sources in Jellyfin's per-library subtitle settings, for both movies and TV episodes.
 - Searches `subtitlecat.com/index.php?search=...` with the title (and season/episode for TV),
   then opens the top few matching result pages and returns the subtitles available in the
   language Jellyfin asked for.
@@ -78,7 +78,7 @@ lets GitHub build it for you for free:
    **SubtitleCat-plugin** artifact at the bottom of the page. It's a zip containing exactly what
    goes in your Jellyfin `plugins` folder: `Jellyfin.Plugin.SubtitleCat.dll`,
    `HtmlAgilityPack.dll`, and `meta.json`.
-5. Unzip it into a folder named `SubtitleCat_1.0.7.0` under your Jellyfin `plugins` directory (see
+5. Unzip it into a folder named `SubtitleCat_1.1.0.0` under your Jellyfin `plugins` directory (see
    the path table under "Install" below) and restart Jellyfin.
 
 If the build fails, open the failed step's log — it'll be one of the two things described in
@@ -147,7 +147,7 @@ For an authoritative, always-current reference for the exact interface shape, co
 ## Install
 
 1. Build (above), or download a pre-built zip if you made one via `jprm`.
-2. Create a folder named `SubtitleCat_1.0.7.0` inside your Jellyfin `plugins` directory:
+2. Create a folder named `SubtitleCat_1.1.0.0` inside your Jellyfin `plugins` directory:
 
    | Install type       | Path                                         |
    |---------------------|-----------------------------------------------|
@@ -245,6 +245,11 @@ configuration is kept, and newly added settings get their documented defaults.
 Kept in `build.yaml` (`changelog:`) — that is also what Jellyfin reads when the plugin is served
 from a repository:
 
+- **1.1.0.0** — add **Thunder (Xunlei)** subtitle source (video CID hash matching + cleaned name
+  fallback, UTF-16/GB18030-to-UTF-8 normalization, shared deduplication with SubtitleCat), strip
+  ad/domain prefixes (`hhd800.com@`, `[Thz.la]`), full FC2 / tight-suffix / 7–8 char numeric-prefix
+  / date-code / video-extension compatibility, parent-folder code fallback, and optional `-C`/`-UC`
+  hardcoded-Chinese skip switch.
 - **1.0.7.0** — fix repeated subtitle downloads (preserve Jellyfin's requested ISO 639-2/B code
   such as `chi` instead of returning `zho`; add local subtitle & recent-download deduplication for
   automated tasks; fix `chi`/`zho` matching for original-language scoring) and improve matching
