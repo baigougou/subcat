@@ -1,0 +1,7 @@
+bin/
+obj/
+publish/
+stage/
+dist/
+*.zip
+!Jellyfin.Plugin.SubtitleCat.zip

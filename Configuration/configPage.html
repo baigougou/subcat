@@ -4,28 +4,120 @@
     <title>SubtitleCat</title>
 </head>
 <body>
-<div id="SubtitleCatConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="SubtitleCatConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <div data-role="content">
         <div class="content-primary">
             <form id="SubtitleCatConfigForm">
                 <div class="verticalSection">
-                    <h2>SubtitleCat</h2>
+                    <h2>SubtitleCat (with Thunder / Xunlei)</h2>
                     <p>
-                        Searches and downloads subtitles from
+                        Searches and downloads subtitles from <strong>Thunder (Xunlei)</strong> (CID file hash + name search) and
                         <a is="emby-linkbutton" href="https://www.subtitlecat.com" target="_blank" rel="noopener">subtitlecat.com</a>.
-                        This provider needs no account or API key.
+                        No account or API key required. You can set provider priority per library under <em>Dashboard → Libraries → Subtitles</em>.
                     </p>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnableThunder" />
+                        <span>Enable Thunder (Xunlei) subtitle source</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Uses video CID hash matching first for exact timing sync, with cleaned media-code/title fallback.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="EnableSubtitleCat" />
+                        <span>Enable SubtitleCat subtitle source</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Searches subtitlecat.com and prefers original subtitles over machine translations.
+                    </div>
+                </div>
                 <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="MaxCandidates">Max candidate titles per search</label>
-                    <input is="emby-input" type="number" id="MaxCandidates" min="1" max="20" label="Max candidate titles per search" />
+                    <label class="inputLabel inputLabelUnfocused" for="MaxCandidates">Max candidate titles per search (SubtitleCat)</label>
+                    <input is="emby-input" type="number" id="MaxCandidates" min="1" max="20" label="Max candidate titles per search (SubtitleCat)" />
                     <div class="fieldDescription">
-                        How many search-result titles to open and inspect per search. Lower is faster and gentler on subtitlecat.com; raise it if you often miss matches for ambiguously-named titles.
+                        How many subtitlecat.com search-result titles to open and inspect per search. Lower is faster and gentler on subtitlecat.com.
                     </div>
                 </div>
                 <div class="inputContainer">
                     <label class="inputLabel inputLabelUnfocused" for="RequestTimeoutSeconds">Request timeout (seconds)</label>
                     <input is="emby-input" type="number" id="RequestTimeoutSeconds" min="5" max="60" label="Request timeout (seconds)" />
+                </div>
+                <div class="inputContainer">
+                    <label class="inputLabel inputLabelUnfocused" for="MaxPerLanguage">Max results per language (manual search)</label>
+                    <input is="emby-input" type="number" id="MaxPerLanguage" min="1" max="10" label="Max results per language (manual search)" />
+                    <div class="fieldDescription">
+                        How many subtitle rows to offer per language in manual searches. Automated tasks always cap at 1 to prevent duplicate files.
+                    </div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="ChineseVariantPreference">Chinese script preference</label>
+                    <select is="emby-select" id="ChineseVariantPreference" class="emby-select-withcolor emby-select">
+                        <option value="PreferSimplified">Prefer Simplified (zh-CN), fall back to Traditional</option>
+                        <option value="SimplifiedOnly">Simplified only (zh-CN)</option>
+                        <option value="PreferTraditional">Prefer Traditional (zh-TW), fall back to Simplified</option>
+                        <option value="TraditionalOnly">Traditional only (zh-TW)</option>
+                        <option value="Any">Any (site order)</option>
+                    </select>
+                    <div class="fieldDescription">
+                        Controls Simplified vs. Traditional Chinese when Jellyfin asks for generic Chinese (chi / zho / zh). Explicit zh-CN or zh-TW requests always honor the request.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="SkipIfSubtitleExists" />
+                        <span>Skip automated downloads if a local subtitle already exists</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Prevents duplicate .0/.1/.2 subtitle files by skipping scheduled downloads when an equivalent-language external subtitle (e.g. .chi/.zho/.zh/.chs) already exists next to the video or was just downloaded. Manual searches are never skipped.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="SkipHardcodedChineseSuffixes" />
+                        <span>Skip automated Chinese downloads for files marked with -C / -UC / -CH</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Optional: skips scheduled Chinese subtitle downloads when the video filename already carries a hardcoded-Chinese marker such as -C, -UC, or -CH. Manual searches are never skipped.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="AllowParentFolderCodeFallback" />
+                        <span>Fall back to parent folder name for media-code extraction</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        When a video filename has no code (e.g. ABW-108-UC/1.mp4), inspect the immediate parent folder name to extract the media code.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="ExcludeBadlyRated" />
+                        <span>Drop results rated bad by users</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Skips rows that subtitlecat.com is showing a "Rated bad by users" badge for.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="RequireTitleTokenMatch" />
+                        <span>Require strict title / episode / code matching</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Requires whole-word title match, exact media code when detected, and matching season/episode for TV shows. Turn this off to see raw unfiltered results.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="PreferRequestedLanguageAsSource" />
+                        <span>Prefer subtitles written in the requested language</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        subtitlecat labels each result with the language it was translated from. A result sourced from the language you asked for is the original; the others are machine translations. Still falls back to a translation when no original exists.
+                    </div>
                 </div>
                 <div>
                     <button is="emby-button" type="submit" class="raised button-submit block emby-button">
@@ -38,15 +130,36 @@
 </div>
 <script type="text/javascript">
     var SubtitleCatConfig = {
-        pluginUniqueId: 'f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31'
+        pluginUniqueId: 'f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31',
+        chineseVariantsByIndex: ['Any', 'PreferSimplified', 'SimplifiedOnly', 'PreferTraditional', 'TraditionalOnly']
     };
 
     (function () {
+        function normalizeChineseVariant(value) {
+            if (typeof value === 'number' && SubtitleCatConfig.chineseVariantsByIndex[value]) {
+                return SubtitleCatConfig.chineseVariantsByIndex[value];
+            }
+            if (typeof value === 'string' && SubtitleCatConfig.chineseVariantsByIndex.indexOf(value) !== -1) {
+                return value;
+            }
+            return 'PreferSimplified';
+        }
+
         function loadConfig(view) {
             Dashboard.showLoadingMsg();
             ApiClient.getPluginConfiguration(SubtitleCatConfig.pluginUniqueId).then(function (config) {
+                view.querySelector('#EnableThunder').checked = config.EnableThunder !== false;
+                view.querySelector('#EnableSubtitleCat').checked = config.EnableSubtitleCat !== false;
                 view.querySelector('#MaxCandidates').value = config.MaxCandidates;
                 view.querySelector('#RequestTimeoutSeconds').value = config.RequestTimeoutSeconds;
+                view.querySelector('#MaxPerLanguage').value = config.MaxPerLanguage;
+                view.querySelector('#ChineseVariantPreference').value = normalizeChineseVariant(config.ChineseVariantPreference);
+                view.querySelector('#SkipIfSubtitleExists').checked = config.SkipIfSubtitleExists !== false;
+                view.querySelector('#SkipHardcodedChineseSuffixes').checked = config.SkipHardcodedChineseSuffixes === true;
+                view.querySelector('#AllowParentFolderCodeFallback').checked = config.AllowParentFolderCodeFallback !== false;
+                view.querySelector('#ExcludeBadlyRated').checked = config.ExcludeBadlyRated;
+                view.querySelector('#RequireTitleTokenMatch').checked = config.RequireTitleTokenMatch;
+                view.querySelector('#PreferRequestedLanguageAsSource').checked = config.PreferRequestedLanguageAsSource;
                 Dashboard.hideLoadingMsg();
             });
         }
@@ -61,8 +174,18 @@
                 var view = this.closest('#SubtitleCatConfigPage');
                 Dashboard.showLoadingMsg();
                 ApiClient.getPluginConfiguration(SubtitleCatConfig.pluginUniqueId).then(function (config) {
+                    config.EnableThunder = view.querySelector('#EnableThunder').checked;
+                    config.EnableSubtitleCat = view.querySelector('#EnableSubtitleCat').checked;
                     config.MaxCandidates = parseInt(view.querySelector('#MaxCandidates').value, 10) || 5;
                     config.RequestTimeoutSeconds = parseInt(view.querySelector('#RequestTimeoutSeconds').value, 10) || 15;
+                    config.MaxPerLanguage = parseInt(view.querySelector('#MaxPerLanguage').value, 10) || 1;
+                    config.ChineseVariantPreference = view.querySelector('#ChineseVariantPreference').value || 'PreferSimplified';
+                    config.SkipIfSubtitleExists = view.querySelector('#SkipIfSubtitleExists').checked;
+                    config.SkipHardcodedChineseSuffixes = view.querySelector('#SkipHardcodedChineseSuffixes').checked;
+                    config.AllowParentFolderCodeFallback = view.querySelector('#AllowParentFolderCodeFallback').checked;
+                    config.ExcludeBadlyRated = view.querySelector('#ExcludeBadlyRated').checked;
+                    config.RequireTitleTokenMatch = view.querySelector('#RequireTitleTokenMatch').checked;
+                    config.PreferRequestedLanguageAsSource = view.querySelector('#PreferRequestedLanguageAsSource').checked;
                     ApiClient.updatePluginConfiguration(SubtitleCatConfig.pluginUniqueId, config).then(function (result) {
                         Dashboard.processPluginConfigurationUpdateResult(result);
                     });

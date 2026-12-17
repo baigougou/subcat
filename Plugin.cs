@@ -28,7 +28,7 @@ namespace Jellyfin.Plugin.SubtitleCat
         public override string Name => "SubtitleCat";
 
         /// <inheritdoc />
-        public override string Description => "Search and download subtitles from subtitlecat.com.";
+        public override string Description => "Search and download subtitles from Thunder (Xunlei) and subtitlecat.com.";
 
         /// <inheritdoc />
         // Fixed GUID for this plugin. Do not change once published, or existing
