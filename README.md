@@ -26,17 +26,18 @@ login, or API key needed — it scrapes the same search and download pages a bro
   from* — from the same `<tr>` as the link, so gathering them costs no extra requests.
 - Downloads the matched `.srt` file when you pick a result from Jellyfin's "Edit subtitles" UI.
 
-## How a result is chosen (1.0.6.0)
+## How a result is chosen (1.0.7.0)
 
 subtitlecat's own search is a loose bag-of-words match, and it is happy to answer a query it did
 not really understand. Searching for a Chinese-titled anime plus its year, for example, returns
 every film from that year — the intended title among them, but not necessarily first. Earlier
 builds took the first row the site returned; this is what changed:
 
-1. **Relevance gate.** A result row must share at least one *distinctive* word with the query.
-   Years are explicitly excluded from the comparison, because "1979" matches hundreds of
-   unrelated films. If subtitlecat returns rows that match nothing but the year, the query is
-   discarded and logged — nothing is downloaded, instead of the wrong thing.
+1. **Strict relevance gates.**
+   - **Media-code gate:** Genuine catalog codes (e.g. `ABP-984`, `FC2-PPV-1234567`) are extracted while ignoring regular titles + years (`Avatar 2009`, `Iron Man 2008`) and codec tags (`HDR10`, `Season 01`). On a media-code search, mismatched codes (e.g. `ABP-123`) are rejected outright.
+   - **TV episode & movie gate:** Episode searches reject candidates with a different season or episode (`S01E02` / `S02E01` when asking for `S01E01`); movie searches reject TV-episode candidates (`SxxExx`).
+   - **Whole-word title coverage:** Non-CJK tokens match on whole-word boundaries (excluding years and stop words like `the`/`of`), requiring meaningful token coverage instead of a single stray word.
+   - **Filename English fallback:** When Jellyfin metadata is in CJK (e.g. `盗梦空间`) while the local filename contains an English release title (e.g. `Inception.2010.1080p.BluRay.x265-RARBG.mkv`), the English filename title is searched first and release tags (source, release group, edition, resolution) are used for sync scoring.
 2. **Drop rows rated bad by the site's users** (5.7% of rows are rated *good*, 0.7% *bad*).
 3. **Prefer the original over a machine translation.** Every row is labelled with the language it
    was translated from: `<a href="subs/1029/abp-984-4k.html">abp-984-4k</a> (translated from
@@ -51,10 +52,10 @@ builds took the first row the site returned; this is what changed:
    query and the title) dominates. Otherwise: number of distinctive words matched, whole-query
    containment, then user rating, then download count on a log scale, then file size — sub-8 KB
    files are treated as placeholders, and a *different* year in the title is penalised.
-5. **One result per language by default** (`MaxPerLanguage`). Jellyfin never overwrites a
-   subtitle file: it writes `<video>.<lang>.srt` and falls back to `<video>.<lang>.0.srt`,
-   `.1.srt`, … when that name is taken. Offering several rows that all resolve to `zho` is what
-   litters a media folder with numbered duplicates.
+5. **Duplicate download protection.**
+   - Jellyfin's requested language code (e.g. `chi`) is preserved on `RemoteSubtitleInfo` and `SubtitleResponse` instead of being replaced with `.NET`'s `zho`, so Jellyfin recognizes the saved `.chi.srt` file on subsequent scans.
+   - Automated searches (`IsAutomated = true`) skip items that already have an equivalent-language external subtitle on disk (`.chi`, `.zho`, `.zh`, `.zh-CN`, `.chs`, etc.) or were downloaded recently in the current session, and always cap at 1 result per language. Manual UI searches are never skipped.
+   - Chinese Simplified (`zh-CN`) vs. Traditional (`zh-TW`) preference is configurable (`ChineseVariantPreference`, default `PreferSimplified`).
 6. **Stop early.** Once the requested language is served, remaining candidate pages and fallback
    queries are skipped. Without this, a missing-subtitles scan opens up to `MaxCandidates` detail
    pages per item even after it already has the answer.
@@ -77,7 +78,7 @@ lets GitHub build it for you for free:
    **SubtitleCat-plugin** artifact at the bottom of the page. It's a zip containing exactly what
    goes in your Jellyfin `plugins` folder: `Jellyfin.Plugin.SubtitleCat.dll`,
    `HtmlAgilityPack.dll`, and `meta.json`.
-5. Unzip it into a folder named `SubtitleCat_1.0.6.0` under your Jellyfin `plugins` directory (see
+5. Unzip it into a folder named `SubtitleCat_1.0.7.0` under your Jellyfin `plugins` directory (see
    the path table under "Install" below) and restart Jellyfin.
 
 If the build fails, open the failed step's log — it'll be one of the two things described in
@@ -146,7 +147,7 @@ For an authoritative, always-current reference for the exact interface shape, co
 ## Install
 
 1. Build (above), or download a pre-built zip if you made one via `jprm`.
-2. Create a folder named `SubtitleCat_1.0.6.0` inside your Jellyfin `plugins` directory:
+2. Create a folder named `SubtitleCat_1.0.7.0` inside your Jellyfin `plugins` directory:
 
    | Install type       | Path                                         |
    |---------------------|-----------------------------------------------|
@@ -174,9 +175,14 @@ configuration is kept, and newly added settings get their documented defaults.
   to open and inspect per search. Lower = faster and gentler on the site; raise it if you're
   missing matches on ambiguously-named titles.
 - **Request timeout** (default 15s).
-- **Max results per language** (default 1) — how many rows may be offered for the same language.
-  1 keeps only the best-scoring row and is the main defence against `.0/.1/.2` duplicate files;
-  raise it if you want alternatives to compare by hand.
+- **Max results per language (manual search)** (default 1) — how many rows may be offered for the
+  same language during manual searches. Automated tasks always cap at 1.
+- **Chinese script preference** (default `PreferSimplified`) — prefer or restrict to Simplified
+  (`zh-CN`) vs. Traditional (`zh-TW`) when generic Chinese (`chi` / `zho` / `zh`) is requested.
+- **Skip automated downloads if a local subtitle already exists** (default on) — prevents duplicate
+  `.0/.1/.2` subtitle files by skipping scheduled downloads when an equivalent-language external
+  subtitle already exists next to the video or was downloaded recently. Manual searches are never
+  skipped.
 - **Exclude badly rated results** (default on) — discard rows the site's users have rated down.
 - **Require a distinctive title word** (default on) — require each row to share a non-year word
   with the query. Turning this off restores subtitlecat's raw, unfiltered result list (and with
@@ -239,6 +245,12 @@ configuration is kept, and newly added settings get their documented defaults.
 Kept in `build.yaml` (`changelog:`) — that is also what Jellyfin reads when the plugin is served
 from a repository:
 
+- **1.0.7.0** — fix repeated subtitle downloads (preserve Jellyfin's requested ISO 639-2/B code
+  such as `chi` instead of returning `zho`; add local subtitle & recent-download deduplication for
+  automated tasks; fix `chi`/`zho` matching for original-language scoring) and improve matching
+  accuracy (fix `MediaCodeExtractor` false positives, enforce strict media-code / TV `SxxExx` /
+  whole-word title gates, extract English titles and release sync tags from `MediaPath`, add
+  Chinese Simplified/Traditional preference, validate SRT downloads, and add xUnit test suite).
 - **1.0.6.0** — prefer originals over machine translations: each row's source language (the
   `(translated from Chinese)` label, which sits outside the link element and was previously
   unread) is compared with the requested language, and a row sourced from the requested language

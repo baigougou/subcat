@@ -3,6 +3,28 @@ using MediaBrowser.Model.Plugins;
 namespace Jellyfin.Plugin.SubtitleCat.Configuration
 {
     /// <summary>
+    /// Preference for Simplified vs. Traditional Chinese when Jellyfin requests
+    /// generic Chinese ("chi", "zho", "zh").
+    /// </summary>
+    public enum ChineseVariant
+    {
+        /// <summary>Accept both Simplified and Traditional in site order.</summary>
+        Any = 0,
+
+        /// <summary>Prefer Simplified (zh-CN), falling back to Traditional (zh-TW).</summary>
+        PreferSimplified = 1,
+
+        /// <summary>Only accept Simplified Chinese (zh-CN).</summary>
+        SimplifiedOnly = 2,
+
+        /// <summary>Prefer Traditional (zh-TW), falling back to Simplified (zh-CN).</summary>
+        PreferTraditional = 3,
+
+        /// <summary>Only accept Traditional Chinese (zh-TW).</summary>
+        TraditionalOnly = 4,
+    }
+
+    /// <summary>
     /// Configuration for the SubtitleCat plugin.
     /// SubtitleCat needs no account/API key, so this is intentionally small.
     /// </summary>
@@ -22,13 +44,10 @@ namespace Jellyfin.Plugin.SubtitleCat.Configuration
         public int RequestTimeoutSeconds { get; set; } = 15;
 
         /// <summary>
-        /// Gets or sets how many subtitle rows may be offered per language.
-        /// Jellyfin files every download as "&lt;video&gt;.&lt;language&gt;.srt" and
-        /// appends .0/.1/.2 when that name is taken rather than overwriting, so
-        /// offering several rows that all resolve to the same three-letter
-        /// language is what litters a media folder with duplicates. 1 keeps only
-        /// the best-scoring row per language; raise it to have alternatives to
-        /// pick from by hand.
+        /// Gets or sets how many subtitle rows may be offered per language during
+        /// manual searches. Automated subtitle downloads always return at most one
+        /// best-ranked match per language so Jellyfin does not accumulate
+        /// .0/.1/.2 duplicates next to the video.
         /// </summary>
         public int MaxPerLanguage { get; set; } = 1;
 
@@ -54,13 +73,25 @@ namespace Jellyfin.Plugin.SubtitleCat.Configuration
         public bool PreferRequestedLanguageAsSource { get; set; } = true;
 
         /// <summary>
-        /// Gets or sets a value indicating whether a result row must share at
-        /// least one distinctive word with the query in order to be considered.
-        /// This is what keeps the site's fallback matches - e.g. a
-        /// Chinese-titled anime returning 115 unrelated 1979 films because the
-        /// query contained "1979" - from being handed to Jellyfin. Turn it off
-        /// to see subtitlecat's raw result list.
+        /// Gets or sets a value indicating whether a result row must match the
+        /// searched title's distinctive words (and exact media code / episode
+        /// number when applicable) in order to be considered.
         /// </summary>
         public bool RequireTitleTokenMatch { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets a value indicating whether automated subtitle searches
+        /// should skip items that already have an equivalent-language external
+        /// subtitle next to the video (or were just downloaded in this session).
+        /// Manual searches from Jellyfin's "Edit subtitles" UI are never skipped.
+        /// </summary>
+        public bool SkipIfSubtitleExists { get; set; } = true;
+
+        /// <summary>
+        /// Gets or sets which Chinese script variant to prefer when Jellyfin
+        /// requests generic Chinese ("chi" / "zho" / "zh"). Explicit script
+        /// requests (such as "zh-TW" or "zh-CN") always honor the request.
+        /// </summary>
+        public ChineseVariant ChineseVariantPreference { get; set; } = ChineseVariant.PreferSimplified;
     }
 }

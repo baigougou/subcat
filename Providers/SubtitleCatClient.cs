@@ -45,6 +45,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             @"\(\s*translated\s+from\s+(?<lang>[^)]+?)\s*\)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        /// <summary>Matches a standard SRT cue timestamp line such as "00:01:23,456 --> 00:01:25,789".</summary>
+        private static readonly Regex SrtTimestampPattern = new(
+            @"\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}",
+            RegexOptions.Compiled);
+
         private readonly HttpClient _httpClient;
         private readonly ILogger _logger;
 
@@ -57,14 +62,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
         /// <summary>
         /// Runs a title search and returns the candidate rows, in the order
         /// subtitlecat returned them (which is roughly relevance/recency).
-        ///
-        /// Each row also carries the site's own quality signals - a
-        /// thumbs-up/down user rating, a download counter, the subtitle file
-        /// size, how many languages the title offers, and the language the row
-        /// was translated *from*. They live in the same &lt;tr&gt; as the link,
-        /// so reading them costs no extra request; they're what lets the
-        /// provider rank "the same film in three uploads" instead of trusting
-        /// the site's row order.
         /// </summary>
         public async Task<IReadOnlyList<TitleSearchResult>> SearchAsync(string query, CancellationToken cancellationToken)
         {
@@ -75,6 +72,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 return Array.Empty<TitleSearchResult>();
             }
 
+            return ParseSearchHtml(html, url);
+        }
+
+        internal IReadOnlyList<TitleSearchResult> ParseSearchHtml(string html, string? sourceUrl = null)
+        {
             var doc = new HtmlDocument();
             doc.LoadHtml(html);
 
@@ -83,15 +85,13 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             // NOTE: the search-results page renders its rows with *relative*
             // hrefs ("subs/1330/foo.html"), whereas the detail page uses
             // root-absolute ones ("/subs/815/foo.srt"). Matching on "subs/"
-            // (no leading slash) covers both forms. Requiring "/subs/" matches
-            // nothing on the search page, which makes every search silently
-            // return zero candidates.
+            // (no leading slash) covers both forms.
             var links = doc.DocumentNode.SelectNodes("//a[contains(@href,'subs/') and contains(@href,'.html')]");
             if (links is null)
             {
-                _logger.LogWarning(
-                    "subtitlecat.com search page for {Url} contained no subtitle links - the site markup may have changed.",
-                    url);
+                _logger.LogDebug(
+                    "subtitlecat.com search page {Url} contained no subtitle links.",
+                    sourceUrl ?? "<html-fixture>");
                 return results;
             }
 
@@ -112,7 +112,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 var absolute = ResolveUrl(href);
                 if (results.Any(r => string.Equals(r.DetailUrl, absolute, StringComparison.OrdinalIgnoreCase)))
                 {
-                    continue; // dedupe (the same row can appear more than once in the table markup)
+                    continue; // dedupe
                 }
 
                 var (downloads, sizeBytes, languageCount) = ParseRowMetrics(link);
@@ -131,19 +131,209 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
         }
 
         /// <summary>
-        /// Reads the part of a row the picker cares about. The search page
-        /// is a plain table:
-        ///   &lt;tr&gt;
-        ///     &lt;td&gt;&lt;a href="subs/949/x.html"&gt;Title&lt;/a&gt; (translated from Chinese)&lt;/td&gt;
-        ///     &lt;td class="sub-table__stars"&gt;&amp;nbsp;|&lt;span title="Rated good by users"&gt;..&lt;/span&gt;&lt;/td&gt;
-        ///     &lt;td class="sub-table__metric"&gt;...Size...&lt;/td&gt;
-        ///     &lt;td class="sub-table__metric"&gt;...Downloads...&lt;/td&gt;
-        ///     &lt;td class="sub-table__metric"&gt;...Languages...&lt;/td&gt;
-        ///   &lt;/tr&gt;
-        /// Absolutely nothing here is required for a row to be usable - a
-        /// markup change must degrade ranking, not break searching, hence
-        /// the null defaults.
+        /// Loads a title's detail page and returns every language row found on it.
         /// </summary>
+        public async Task<IReadOnlyList<LanguageEntry>> GetLanguagesAsync(string detailUrl, CancellationToken cancellationToken)
+        {
+            var html = await GetStringAsync(detailUrl, cancellationToken).ConfigureAwait(false);
+            if (html is null)
+            {
+                return Array.Empty<LanguageEntry>();
+            }
+
+            return ParseDetailHtml(html);
+        }
+
+        internal IReadOnlyList<LanguageEntry> ParseDetailHtml(string html)
+        {
+            var doc = new HtmlDocument();
+            doc.LoadHtml(html);
+
+            var entries = new List<LanguageEntry>();
+
+            // Preferred path: subtitlecat wraps every language item in
+            // <div class="sub-single"> with its flag <img>, display name <span>,
+            // and either a .srt Download <a> or a Translate <button>.
+            var cards = doc.DocumentNode.SelectNodes("//div[contains(concat(' ', normalize-space(@class), ' '), ' sub-single ')]");
+            if (cards is not null && cards.Count > 0)
+            {
+                foreach (var card in cards)
+                {
+                    var flag = card.SelectSingleNode(".//img[contains(@src,'/flags/')]");
+                    var code = flag?.GetAttributeValue("alt", string.Empty).Trim();
+                    if (string.IsNullOrEmpty(code))
+                    {
+                        continue;
+                    }
+
+                    string displayName = string.Empty;
+                    var spans = card.SelectNodes("./span");
+                    if (spans is not null)
+                    {
+                        foreach (var span in spans)
+                        {
+                            if (span.SelectSingleNode(".//img | .//a | .//button") is not null)
+                            {
+                                continue;
+                            }
+
+                            var text = HtmlEntity.DeEntitize(span.InnerText)?.Trim();
+                            if (!string.IsNullOrEmpty(text)
+                                && !string.Equals(text, "Translate", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(text, "Download", StringComparison.OrdinalIgnoreCase))
+                            {
+                                displayName = text;
+                                break;
+                            }
+                        }
+                    }
+
+                    string? downloadUrl = null;
+                    var downloadLinks = card.SelectNodes(".//a[@href]");
+                    if (downloadLinks is not null)
+                    {
+                        foreach (var link in downloadLinks)
+                        {
+                            var href = link.GetAttributeValue("href", string.Empty);
+                            if (href.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
+                            {
+                                downloadUrl = ResolveUrl(href);
+                                break;
+                            }
+                        }
+                    }
+
+                    entries.Add(new LanguageEntry(code, string.IsNullOrEmpty(displayName) ? code : displayName, downloadUrl));
+                }
+
+                if (entries.Count > 0)
+                {
+                    return entries;
+                }
+            }
+
+            // Fallback path: walk following nodes after each flag <img> in case
+            // the site renames the .sub-single wrapper class.
+            var flags = doc.DocumentNode.SelectNodes("//img[contains(@src,'/flags/')]");
+            if (flags is null)
+            {
+                return entries;
+            }
+
+            foreach (var flag in flags)
+            {
+                var code = flag.GetAttributeValue("alt", string.Empty).Trim();
+                if (string.IsNullOrEmpty(code))
+                {
+                    continue;
+                }
+
+                string displayName = string.Empty;
+                string? downloadUrl = null;
+
+                var following = flag.SelectNodes("following::node()[position()<=20]");
+                if (following != null)
+                {
+                    foreach (var node in following)
+                    {
+                        if (string.Equals(node.Name, "img", StringComparison.OrdinalIgnoreCase)
+                            && node.GetAttributeValue("src", string.Empty).Contains("/flags/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            break;
+                        }
+
+                        if (string.Equals(node.Name, "a", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var href = node.GetAttributeValue("href", string.Empty);
+                            if (href.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
+                            {
+                                downloadUrl = ResolveUrl(href);
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        if (string.IsNullOrEmpty(displayName) && string.Equals(node.Name, "#text", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var text = HtmlEntity.DeEntitize(node.InnerText)?.Trim();
+                            if (!string.IsNullOrEmpty(text) && !string.Equals(text, "Translate", StringComparison.OrdinalIgnoreCase))
+                            {
+                                displayName = text;
+                            }
+                        }
+                    }
+                }
+
+                entries.Add(new LanguageEntry(code, string.IsNullOrEmpty(displayName) ? code : displayName, downloadUrl));
+            }
+
+            return entries;
+        }
+
+        /// <summary>
+        /// Downloads the raw bytes of a .srt file and verifies it is genuine
+        /// subtitle content (not an empty response, HTML error page, or garbage).
+        /// </summary>
+        public async Task<byte[]?> DownloadSubtitleAsync(string absoluteSrtUrl, CancellationToken cancellationToken)
+        {
+            if (!absoluteSrtUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                && !absoluteSrtUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning(
+                    "subtitlecat.com: refusing to download non-http subtitle url {Url}",
+                    absoluteSrtUrl);
+                return null;
+            }
+
+            using var response = await SendAsync(absoluteSrtUrl, cancellationToken).ConfigureAwait(false);
+            if (response is null || !response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+
+            if (!LooksLikeValidSrt(bytes))
+            {
+                _logger.LogWarning(
+                    "subtitlecat.com returned invalid or non-SRT payload ({Bytes} bytes) for {Url}",
+                    bytes.Length,
+                    absoluteSrtUrl);
+                return null;
+            }
+
+            return bytes;
+        }
+
+        internal static bool LooksLikeValidSrt(byte[] bytes)
+        {
+            if (bytes is null || bytes.Length < 16)
+            {
+                return false;
+            }
+
+            if (LooksLikeHtml(bytes))
+            {
+                return false;
+            }
+
+            // Probe up to the first 8 KB for at least one SRT timestamp cue ("00:00:01,000 --> 00:00:02,000").
+            var probeLength = Math.Min(bytes.Length, 8192);
+            var probe = Encoding.UTF8.GetString(bytes, 0, probeLength);
+            return SrtTimestampPattern.IsMatch(probe);
+        }
+
+        private static bool LooksLikeHtml(byte[] bytes)
+        {
+            var probeLength = Math.Min(bytes.Length, 256);
+            var probe = Encoding.UTF8.GetString(bytes, 0, probeLength).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+            return probe.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)
+                   || probe.StartsWith("<html", StringComparison.OrdinalIgnoreCase)
+                   || probe.StartsWith("<head", StringComparison.OrdinalIgnoreCase)
+                   || probe.StartsWith("<body", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static (int? Downloads, long? SizeBytes, int? LanguageCount) ParseRowMetrics(HtmlNode link)
         {
             int? downloads = null;
@@ -186,22 +376,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             return (downloads, sizeBytes, languageCount);
         }
 
-        /// <summary>
-        /// Reads the language a row was translated from, e.g.
-        ///   &lt;td&gt;&lt;a href="subs/1029/x.html"&gt;x&lt;/a&gt; (translated from Chinese)&lt;/td&gt;
-        ///
-        /// The label is a bare text node *outside* the anchor, so it is
-        /// invisible to link.InnerText - which is exactly why the original
-        /// ranking could not tell a Chinese original from an English subtitle
-        /// that had been machine-translated into Chinese. Reading the
-        /// enclosing cell instead makes the distinction available for free.
-        ///
-        /// Returns null when the row carries no such label; callers must treat
-        /// null as "unknown", not as "different language".
-        /// </summary>
         private static string? ParseSourceLanguage(HtmlNode link)
         {
-            // The <td> that holds the anchor; the label is a sibling text node.
             var cell = link.ParentNode;
             if (cell is null)
             {
@@ -218,12 +394,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             return match.Success ? match.Groups["lang"].Value.Trim() : null;
         }
 
-        /// <summary>
-        /// Matches the rating badge on the "Rated good by users" title
-        /// attribute rather than the glyph, so swapping the emoji (or the
-        /// underlying icon) doesn't silently turn every rated row into an
-        /// unrated one.
-        /// </summary>
         private static UserRating ParseRating(HtmlNode link)
         {
             var row = link.Ancestors("tr").FirstOrDefault();
@@ -273,146 +443,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             return (long)(amount * multiplier);
         }
 
-        /// <summary>
-        /// Loads a title's detail page and returns every language row found on it.
-        /// </summary>
-        public async Task<IReadOnlyList<LanguageEntry>> GetLanguagesAsync(string detailUrl, CancellationToken cancellationToken)
+        internal static string ResolveUrl(string href)
         {
-            var html = await GetStringAsync(detailUrl, cancellationToken).ConfigureAwait(false);
-            if (html is null)
-            {
-                return Array.Empty<LanguageEntry>();
-            }
-
-            var doc = new HtmlDocument();
-            doc.LoadHtml(html);
-
-            var entries = new List<LanguageEntry>();
-
-            // Each language row is anchored by its flag <img>. The language's
-            // display name and (if available) a "Download" link to a .srt
-            // file follow it in document order, before the *next* flag image.
-            var flags = doc.DocumentNode.SelectNodes("//img[contains(@src,'/flags/')]");
-            if (flags is null)
-            {
-                return entries;
-            }
-
-            foreach (var flag in flags)
-            {
-                var code = flag.GetAttributeValue("alt", string.Empty).Trim();
-                if (string.IsNullOrEmpty(code))
-                {
-                    continue;
-                }
-
-                string displayName = string.Empty;
-                string? downloadUrl = null;
-
-                // Look at the next handful of nodes in document order. Stop
-                // early if we hit another flag image - that means we've
-                // walked into the next language's row without finding a
-                // download link, i.e. this language is "Translate"-only.
-                // "node()" (not "*") so this also picks up the plain text
-                // nodes carrying the language's display name - "*" alone
-                // would only match elements and skip text entirely.
-                var following = flag.SelectNodes("following::node()[position()<=20]");
-                if (following != null)
-                {
-                    foreach (var node in following)
-                    {
-                        if (string.Equals(node.Name, "img", StringComparison.OrdinalIgnoreCase)
-                            && node.GetAttributeValue("src", string.Empty).Contains("/flags/", StringComparison.OrdinalIgnoreCase))
-                        {
-                            break;
-                        }
-
-                        if (string.Equals(node.Name, "a", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var href = node.GetAttributeValue("href", string.Empty);
-                            if (href.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
-                            {
-                                downloadUrl = ResolveUrl(href);
-                                break;
-                            }
-
-                            // "javascript:vote(...)" thumbs-up/down links - ignore.
-                            continue;
-                        }
-
-                        if (string.IsNullOrEmpty(displayName) && string.Equals(node.Name, "#text", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var text = HtmlEntity.DeEntitize(node.InnerText)?.Trim();
-                            if (!string.IsNullOrEmpty(text) && !string.Equals(text, "Translate", StringComparison.OrdinalIgnoreCase))
-                            {
-                                displayName = text;
-                            }
-                        }
-                    }
-                }
-
-                entries.Add(new LanguageEntry(code, string.IsNullOrEmpty(displayName) ? code : displayName, downloadUrl));
-            }
-
-            return entries;
-        }
-
-        /// <summary>
-        /// Downloads the raw bytes of a .srt file.
-        /// </summary>
-        public async Task<byte[]?> DownloadSubtitleAsync(string absoluteSrtUrl, CancellationToken cancellationToken)
-        {
-            // Defence in depth: a non-http URL reaching this point means URL
-            // resolution went wrong upstream (see ResolveUrl). Bail out with a
-            // readable warning instead of letting HttpClient throw
-            // NotSupportedException from deep inside its handler stack.
-            if (!absoluteSrtUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-                && !absoluteSrtUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-            {
-                _logger.LogWarning(
-                    "subtitlecat.com: refusing to download non-http subtitle url {Url}",
-                    absoluteSrtUrl);
-                return null;
-            }
-
-            using var response = await SendAsync(absoluteSrtUrl, cancellationToken).ConfigureAwait(false);
-            if (response is null || !response.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-
-            // Guard against the "download" link silently 200'ing an HTML
-            // error/login page instead of a real .srt payload.
-            if (LooksLikeHtml(bytes))
-            {
-                _logger.LogWarning("subtitlecat.com returned HTML instead of a subtitle for {Url}", absoluteSrtUrl);
-                return null;
-            }
-
-            return bytes;
-        }
-
-        private static bool LooksLikeHtml(byte[] bytes)
-        {
-            var probeLength = Math.Min(bytes.Length, 256);
-            var probe = Encoding.UTF8.GetString(bytes, 0, probeLength).TrimStart();
-            return probe.StartsWith("<!DOCTYPE", StringComparison.OrdinalIgnoreCase)
-                   || probe.StartsWith("<html", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static string ResolveUrl(string href)
-        {
-            // NOTE: an href from the *detail* page is root-absolute
-            // ("/subs/766/foo.zh-zh-CN.srt"). On Unix, Uri.TryCreate with
-            // UriKind.Absolute *succeeds* for such a path and reports it as a
-            // local file URI - "file:///subs/766/foo.zh-zh-CN.srt" - so trusting
-            // any "absolute" URI here silently rewrites a web path into a
-            // local one and the download dies with:
-            //   System.NotSupportedException: The 'file' scheme is not supported.
-            // Only a genuine http(s) URL may be returned as-is; everything else
-            // is joined onto the site root by hand.
             if (Uri.TryCreate(href, UriKind.Absolute, out var absolute))
             {
                 if (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps)
@@ -422,14 +454,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
 
                 if (!href.StartsWith('/'))
                 {
-                    // e.g. "javascript:vote(...)" or "mailto:..." - nothing we can fetch.
                     return href;
                 }
             }
 
             if (href.StartsWith("//", StringComparison.Ordinal))
             {
-                // Protocol-relative: inherit the site's own scheme.
                 return "https:" + href;
             }
 
@@ -446,8 +476,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
 
             if (!response.IsSuccessStatusCode)
             {
-                // Without this the caller only sees "0 candidates" and has no
-                // way to tell a blocked/error response from an empty result set.
                 _logger.LogWarning(
                     "subtitlecat.com returned HTTP {StatusCode} for {Url}",
                     (int)response.StatusCode,
@@ -463,8 +491,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, url);
-                // A plain UA - the goal is just to look like a normal browser
-                // fetch, not to spoof anything specific.
                 request.Headers.TryAddWithoutValidation(
                     "User-Agent",
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 Jellyfin-SubtitleCat-Plugin");

@@ -1,29 +1,61 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using Jellyfin.Plugin.SubtitleCat.Configuration;
 
 namespace Jellyfin.Plugin.SubtitleCat.Util
 {
     /// <summary>
-    /// subtitlecat.com labels every language row with a short code (the "alt"
-    /// attribute on the flag &lt;img&gt;). Those codes are mostly Google
-    /// Translate's language codes, which mostly-but-not-perfectly line up
-    /// with ISO 639-1. This class turns a subtitlecat code into the
-    /// ISO 639-2 (three-letter) code Jellyfin expects on
-    /// RemoteSubtitleInfo.ThreeLetterISOLanguageName, and back the other way
-    /// so we can filter search results down to the language Jellyfin asked for.
-    ///
-    /// Where .NET's own culture database can resolve a code we lean on
-    /// CultureInfo instead of hand-maintaining the whole ISO 639 table -
-    /// it's more likely to be correct and it's one less thing to keep in sync.
-    /// A handful of codes need an override first because they're old Google
-    /// codes ("iw" for Hebrew), regional variants subtitlecat treats as their
-    /// own language ("zh-CN"/"zh-TW", "pt"/"pt-BR"), or languages .NET's
-    /// culture table doesn't ship at all (in which case we fall back to a
-    /// hand-picked ISO 639-2 code where one exists).
+    /// Maps between subtitlecat.com language codes/names, ISO 639-1, ISO 639-2/B
+    /// (which Jellyfin uses, e.g. "chi", "ger", "fre"), and ISO 639-2/T (which
+    /// .NET's CultureInfo returns, e.g. "zho", "deu", "fra").
     /// </summary>
     public static class LanguageMap
     {
+        // ISO 639-2/B (bibliographic, used by Jellyfin) -> ISO 639-2/T (terminologic, used by .NET CultureInfo).
+        private static readonly Dictionary<string, string> Iso6392BToT = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["alb"] = "sqi",
+            ["arm"] = "hye",
+            ["baq"] = "eus",
+            ["bur"] = "mya",
+            ["chi"] = "zho",
+            ["cze"] = "ces",
+            ["dut"] = "nld",
+            ["fre"] = "fra",
+            ["geo"] = "kat",
+            ["ger"] = "deu",
+            ["gre"] = "ell",
+            ["ice"] = "isl",
+            ["mac"] = "mkd",
+            ["mao"] = "mri",
+            ["may"] = "msa",
+            ["per"] = "fas",
+            ["rum"] = "ron",
+            ["slo"] = "slk",
+            ["tib"] = "bod",
+            ["wel"] = "cym",
+            // Common subtitle-file tags for Chinese and other languages.
+            ["chs"] = "zho",
+            ["cht"] = "zho",
+            ["sc"] = "zho",
+            ["tc"] = "zho",
+            ["gb"] = "zho",
+            ["big5"] = "zho",
+            ["cn"] = "zho",
+            ["zh-cn"] = "zho",
+            ["zh-sg"] = "zho",
+            ["zh-hans"] = "zho",
+            ["zh-tw"] = "zho",
+            ["zh-hk"] = "zho",
+            ["zh-mo"] = "zho",
+            ["zh-hant"] = "zho",
+            ["jp"] = "jpn",
+            ["kr"] = "kor",
+            ["pb"] = "por",
+            ["pob"] = "por",
+        };
+
         // subtitlecat code -> a .NET-resolvable culture name to try first.
         private static readonly Dictionary<string, string> CultureOverrides = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -31,6 +63,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             ["jw"] = "jv",
             ["zh-CN"] = "zh-Hans",
             ["zh-TW"] = "zh-Hant",
+            ["zh-HK"] = "zh-Hant",
+            ["zh-SG"] = "zh-Hans",
             ["pt"] = "pt-PT",
             ["pt-BR"] = "pt-BR",
             ["es-419"] = "es-MX",
@@ -41,10 +75,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
         };
 
         // subtitlecat code -> ISO 639-2 code, for languages .NET's culture
-        // table typically doesn't include at all. Best-effort; if one of
-        // these is wrong for your Jellyfin version, it only affects that one
-        // language's automatic-language-match filtering, not the plugin as a
-        // whole - the raw subtitle is still listed and downloadable.
+        // table typically doesn't include at all.
         private static readonly Dictionary<string, string> ManualIso6392 = new(StringComparer.OrdinalIgnoreCase)
         {
             ["ak"] = "aka",
@@ -84,107 +115,247 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
         // Language names subtitlecat prints in "(translated from ...)" that
         // .NET's own culture table either names differently or does not carry
-        // as a language at all. Everything else is resolved from the culture
-        // table, so this stays short on purpose.
+        // as a language at all.
         private static readonly Dictionary<string, string> EnglishNameOverrides = new(StringComparer.OrdinalIgnoreCase)
         {
             ["Chinese Simplified"] = "zho",
             ["Chinese Traditional"] = "zho",
+            ["Chinese (Simplified)"] = "zho",
+            ["Chinese (Traditional)"] = "zho",
             ["Mandarin Chinese"] = "zho",
             ["Cantonese"] = "zho",
             ["Farsi"] = "fas",
             ["Tagalog"] = "fil",
+            ["Cambodian"] = "khm",
+            ["Hebrew"] = "heb",
+            ["Indonesian"] = "ind",
+            ["Javanese"] = "jav",
         };
 
-        // Built once from .NET's culture database: English language name
-        // ("Chinese", "Korean") -> ISO 639-2. subtitlecat labels a row's
-        // *source* language by name, not by code, so this is the only way to
-        // compare it with what Jellyfin asked for.
         private static readonly Lazy<Dictionary<string, string>> EnglishNameToIso6392 =
             new(BuildEnglishNameMap);
 
-        // ISO 639-2 -> ISO 639-1, so a source-language match can still be
-        // compared when Jellyfin asks with a two-letter code ("zh").
-        private static readonly Lazy<Dictionary<string, string>> Iso6392ToTwoLetter =
-            new(BuildTwoLetterMap);
+        private static readonly Lazy<Dictionary<string, string>> ThreeLetterToCanonical =
+            new(BuildThreeLetterMap);
 
         /// <summary>
-        /// Resolves a subtitlecat language code to an ISO 639-2 (three-letter)
-        /// code. Returns null if no mapping could be determined at all.
+        /// Resolves a subtitlecat language code, Jellyfin language code (ISO 639-1,
+        /// ISO 639-2/B, or ISO 639-2/T), or common subtitle tag to a canonical
+        /// ISO 639-2/T three-letter code (e.g. "chi" / "zh-CN" / "chs" -> "zho").
+        /// Returns null if no mapping could be determined.
         /// </summary>
-        public static string? ToThreeLetter(string subtitleCatCode)
+        public static string? ToThreeLetter(string? code)
         {
-            if (string.IsNullOrWhiteSpace(subtitleCatCode))
+            if (string.IsNullOrWhiteSpace(code))
             {
                 return null;
             }
 
-            var candidate = CultureOverrides.TryGetValue(subtitleCatCode, out var overrideName)
+            var normalized = code.Trim().Replace('_', '-');
+
+            if (Iso6392BToT.TryGetValue(normalized, out var mappedB))
+            {
+                return mappedB;
+            }
+
+            if (ThreeLetterToCanonical.Value.TryGetValue(normalized, out var knownThree))
+            {
+                return knownThree;
+            }
+
+            var candidate = CultureOverrides.TryGetValue(normalized, out var overrideName)
                 ? overrideName
-                : subtitleCatCode;
+                : normalized;
 
             try
             {
                 var culture = CultureInfo.GetCultureInfo(candidate);
-                if (!string.IsNullOrWhiteSpace(culture.ThreeLetterISOLanguageName))
+                if (!string.IsNullOrWhiteSpace(culture.ThreeLetterISOLanguageName)
+                    && culture.ThreeLetterISOLanguageName.Length == 3
+                    && !string.Equals(culture.ThreeLetterISOLanguageName, "ivl", StringComparison.OrdinalIgnoreCase))
                 {
-                    return culture.ThreeLetterISOLanguageName;
+                    return NormalizeToCanonicalThreeLetter(culture.ThreeLetterISOLanguageName);
                 }
             }
             catch (CultureNotFoundException)
             {
-                // fall through to manual table
+                // fall through
             }
 
-            return ManualIso6392.TryGetValue(subtitleCatCode, out var manual) ? manual : null;
+            if (ManualIso6392.TryGetValue(normalized, out var manual))
+            {
+                return manual;
+            }
+
+            // Try bare language subtag for regional tags like "en-US" or "fr-CA".
+            var dash = normalized.IndexOf('-');
+            if (dash > 0)
+            {
+                return ToThreeLetter(normalized.Substring(0, dash));
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// Resolves the language string that should be returned to Jellyfin on
+        /// RemoteSubtitleInfo.ThreeLetterISOLanguageName and SubtitleResponse.Language.
+        ///
+        /// Crucially, when Jellyfin asked for a specific language (e.g. "chi"),
+        /// we echo that exact requested code back instead of replacing it with
+        /// .NET's ISO 639-2/T equivalent ("zho"). Jellyfin's SubtitleDownloader
+        /// compares existing subtitle tracks against the requested language string
+        /// verbatim, so returning "zho" for a "chi" request caused Jellyfin to
+        /// think Chinese was still missing and re-download .zho.0/.1/.2.srt files
+        /// on every scheduled run.
+        /// </summary>
+        public static string ResolveOutputLanguage(string subtitleCatCode, string? requestedLanguage)
+        {
+            if (!string.IsNullOrWhiteSpace(requestedLanguage))
+            {
+                var sanitized = requestedLanguage.Trim().ToLowerInvariant();
+                if (sanitized.IndexOfAny(new[] { '/', '\\', ':' }) < 0)
+                {
+                    return sanitized;
+                }
+            }
+
+            return ToThreeLetter(subtitleCatCode) ?? subtitleCatCode.Trim().ToLowerInvariant();
+        }
+
+        /// <summary>
+        /// Returns true if two language codes or subtitle tags denote the same
+        /// language (for example "chi" and "zho", "zh-CN" and "chs", "ger" and "deu").
+        /// </summary>
+        public static bool AreEquivalent(string? left, string? right)
+        {
+            if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right))
+            {
+                return false;
+            }
+
+            var normLeft = left.Trim().Replace('_', '-');
+            var normRight = right.Trim().Replace('_', '-');
+
+            if (string.Equals(normLeft, normRight, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            var threeLeft = ToThreeLetter(normLeft);
+            var threeRight = ToThreeLetter(normRight);
+            return threeLeft is not null
+                   && threeRight is not null
+                   && string.Equals(threeLeft, threeRight, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
         /// Returns true if the given subtitlecat language code corresponds to
-        /// the ISO 639-1/639-2 language Jellyfin is asking for. Accepts
-        /// either a two- or three-letter code in <paramref name="requested"/>.
+        /// the language Jellyfin is asking for, respecting explicit Simplified /
+        /// Traditional Chinese requests (such as "zh-tw" or "zh-cn") as well as
+        /// ISO 639-2/B codes like "chi", "ger", "fre".
         /// </summary>
-        public static bool Matches(string subtitleCatCode, string requested)
+        public static bool Matches(string subtitleCatCode, string? requested, string? requestedTwoLetter = null)
         {
-            if (string.IsNullOrWhiteSpace(requested))
+            if (string.IsNullOrWhiteSpace(requested) && string.IsNullOrWhiteSpace(requestedTwoLetter))
             {
                 return false;
             }
 
-            if (string.Equals(subtitleCatCode, requested, StringComparison.OrdinalIgnoreCase))
+            var languageMatched = (!string.IsNullOrWhiteSpace(requested) && AreEquivalent(subtitleCatCode, requested))
+                                  || (!string.IsNullOrWhiteSpace(requestedTwoLetter) && AreEquivalent(subtitleCatCode, requestedTwoLetter));
+            if (!languageMatched)
+            {
+                return false;
+            }
+
+            // If Jellyfin explicitly asked for a Chinese script (e.g. zh-TW or zh-CN),
+            // do not match the opposite script.
+            var requestedScript = DetectChineseScript(requested);
+            var candidateScript = DetectChineseScript(subtitleCatCode);
+            if (requestedScript != ChineseScript.None
+                && candidateScript != ChineseScript.None
+                && requestedScript != candidateScript)
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Returns true if a subtitlecat language code is allowed under the
+        /// configured Chinese script preference. Explicit script requests
+        /// (like "zh-tw" or "zh-cn") bypass this filter because Matches() already
+        /// enforced the requested script.
+        /// </summary>
+        public static bool AllowedByChinesePreference(string subtitleCatCode, string? requestedLanguage, ChineseVariant preference)
+        {
+            if (!IsChineseCode(subtitleCatCode))
             {
                 return true;
             }
 
-            var three = ToThreeLetter(subtitleCatCode);
-            if (three is null)
-            {
-                return false;
-            }
-
-            if (string.Equals(three, requested, StringComparison.OrdinalIgnoreCase))
+            if (DetectChineseScript(requestedLanguage) != ChineseScript.None)
             {
                 return true;
             }
 
-            // requested might be a two-letter code; try resolving it to three
-            // letters the same way and compare again.
-            try
+            var script = DetectChineseScript(subtitleCatCode);
+            return preference switch
             {
-                var requestedCulture = CultureInfo.GetCultureInfo(requested);
-                return string.Equals(three, requestedCulture.ThreeLetterISOLanguageName, StringComparison.OrdinalIgnoreCase);
-            }
-            catch (CultureNotFoundException)
+                ChineseVariant.SimplifiedOnly => script != ChineseScript.Traditional,
+                ChineseVariant.TraditionalOnly => script != ChineseScript.Simplified,
+                _ => true,
+            };
+        }
+
+        /// <summary>
+        /// Lower numbers are preferred when ordering multiple matching language
+        /// entries from the same detail page (e.g. zh-CN vs zh-TW).
+        /// </summary>
+        public static int ChinesePreferenceOrder(string subtitleCatCode, string? requestedLanguage, ChineseVariant preference)
+        {
+            if (!IsChineseCode(subtitleCatCode))
             {
-                return false;
+                return 0;
             }
+
+            var script = DetectChineseScript(subtitleCatCode);
+            var requestedScript = DetectChineseScript(requestedLanguage);
+
+            if (requestedScript == ChineseScript.Simplified)
+            {
+                return script == ChineseScript.Simplified ? 0 : 1;
+            }
+
+            if (requestedScript == ChineseScript.Traditional)
+            {
+                return script == ChineseScript.Traditional ? 0 : 1;
+            }
+
+            return preference switch
+            {
+                ChineseVariant.PreferSimplified or ChineseVariant.SimplifiedOnly => script switch
+                {
+                    ChineseScript.Simplified => 0,
+                    ChineseScript.None => 1,
+                    _ => 2,
+                },
+                ChineseVariant.PreferTraditional or ChineseVariant.TraditionalOnly => script switch
+                {
+                    ChineseScript.Traditional => 0,
+                    ChineseScript.None => 1,
+                    _ => 2,
+                },
+                _ => 0,
+            };
         }
 
         /// <summary>
         /// Resolves the English language name subtitlecat appends to a search
-        /// row - the "Chinese" of "(translated from Chinese)" - to an ISO 639-2
-        /// (three-letter) code. Returns null when the name is unknown, which
-        /// callers must treat as "no information" rather than "no match".
+        /// row - the "Chinese" of "(translated from Chinese)" - to a canonical
+        /// ISO 639-2/T three-letter code.
         /// </summary>
         public static string? ToThreeLetterFromEnglishName(string? englishName)
         {
@@ -196,7 +367,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             var name = englishName.Trim();
             if (EnglishNameToIso6392.Value.TryGetValue(name, out var three))
             {
-                return three;
+                return NormalizeToCanonicalThreeLetter(three);
             }
 
             // "Chinese (Simplified)" and friends: fall back to the bare name.
@@ -204,7 +375,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             if (bracket > 0
                 && EnglishNameToIso6392.Value.TryGetValue(name.Substring(0, bracket).Trim(), out var baseThree))
             {
-                return baseThree;
+                return NormalizeToCanonicalThreeLetter(baseThree);
             }
 
             return null;
@@ -212,18 +383,13 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
         /// <summary>
         /// Returns true when a subtitlecat source-language name ("Chinese")
-        /// denotes the same language Jellyfin asked for. Accepts a two- or
-        /// three-letter code in <paramref name="requested"/>, or a culture
-        /// name such as "zh-CN".
-        ///
-        /// This is what lets a caller tell an original subtitle apart from a
-        /// machine translation: a row whose source language is the language
-        /// being requested is the human-made original, anything else has been
-        /// run through a translator.
+        /// denotes the same language Jellyfin asked for (including ISO 639-2/B
+        /// codes such as "chi", "ger", "fre").
         /// </summary>
-        public static bool EnglishNameMatches(string? englishName, string? requested)
+        public static bool EnglishNameMatches(string? englishName, string? requested, string? requestedTwoLetter = null)
         {
-            if (string.IsNullOrWhiteSpace(englishName) || string.IsNullOrWhiteSpace(requested))
+            if (string.IsNullOrWhiteSpace(englishName)
+                || (string.IsNullOrWhiteSpace(requested) && string.IsNullOrWhiteSpace(requestedTwoLetter)))
             {
                 return false;
             }
@@ -234,25 +400,54 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return false;
             }
 
-            if (string.Equals(three, requested, StringComparison.OrdinalIgnoreCase))
+            return (!string.IsNullOrWhiteSpace(requested) && AreEquivalent(three, requested))
+                   || (!string.IsNullOrWhiteSpace(requestedTwoLetter) && AreEquivalent(three, requestedTwoLetter));
+        }
+
+        /// <summary>
+        /// Detects whether a language tag explicitly identifies Simplified or
+        /// Traditional Chinese.
+        /// </summary>
+        internal static ChineseScript DetectChineseScript(string? code)
+        {
+            if (string.IsNullOrWhiteSpace(code))
             {
-                return true;
+                return ChineseScript.None;
             }
 
-            // requested may be two-letter ("zh"), so bring the source language
-            // down to two letters as well and reuse the code path above.
-            return Iso6392ToTwoLetter.Value.TryGetValue(three, out var twoLetter)
-                && Matches(twoLetter, requested);
+            var normalized = code.Trim().Replace('_', '-').ToLowerInvariant();
+            return normalized switch
+            {
+                "zh-cn" or "zh-sg" or "zh-hans" or "chs" or "sc" or "gb" or "cn" => ChineseScript.Simplified,
+                "zh-tw" or "zh-hk" or "zh-mo" or "zh-hant" or "cht" or "tc" or "big5" => ChineseScript.Traditional,
+                _ when normalized.Contains("hans", StringComparison.Ordinal) => ChineseScript.Simplified,
+                _ when normalized.Contains("hant", StringComparison.Ordinal) => ChineseScript.Traditional,
+                _ => ChineseScript.None,
+            };
+        }
+
+        internal static bool IsChineseCode(string? code)
+        {
+            return string.Equals(ToThreeLetter(code), "zho", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal enum ChineseScript
+        {
+            None,
+            Simplified,
+            Traditional,
+        }
+
+        private static string NormalizeToCanonicalThreeLetter(string three)
+        {
+            var trimmed = three.Trim().ToLowerInvariant();
+            return Iso6392BToT.TryGetValue(trimmed, out var canonical) ? canonical : trimmed;
         }
 
         private static Dictionary<string, string> BuildEnglishNameMap()
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            // Neutral cultures first: their EnglishName is the bare language
-            // name ("Chinese", "English"), which is exactly what subtitlecat
-            // prints. Regional cultures then fill in the names that are only
-            // available that way, without overwriting the bare ones.
             AddCultureNames(map, CultureInfo.GetCultures(CultureTypes.NeutralCultures));
             AddCultureNames(map, CultureInfo.GetCultures(CultureTypes.AllCultures));
 
@@ -274,19 +469,19 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                     continue;
                 }
 
+                var canonical = NormalizeToCanonicalThreeLetter(three);
                 var english = culture.EnglishName;
                 if (string.IsNullOrWhiteSpace(english))
                 {
                     continue;
                 }
 
-                AddCultureName(map, english, three);
+                AddCultureName(map, english, canonical);
 
-                // "Chinese (Simplified)" should also answer to plain "Chinese".
                 var bracket = english.IndexOf('(');
                 if (bracket > 0)
                 {
-                    AddCultureName(map, english.Substring(0, bracket).Trim(), three);
+                    AddCultureName(map, english.Substring(0, bracket).Trim(), canonical);
                 }
             }
         }
@@ -301,24 +496,32 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             map[name] = three;
         }
 
-        private static Dictionary<string, string> BuildTwoLetterMap()
+        private static Dictionary<string, string> BuildThreeLetterMap()
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var culture in CultureInfo.GetCultures(CultureTypes.NeutralCultures))
+            foreach (var culture in CultureInfo.GetCultures(CultureTypes.AllCultures))
             {
                 var three = culture.ThreeLetterISOLanguageName;
-                var two = culture.TwoLetterISOLanguageName;
                 if (string.IsNullOrWhiteSpace(three) || three.Length != 3
-                    || string.IsNullOrWhiteSpace(two) || two.Length != 2)
+                    || string.Equals(three, "ivl", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
 
-                if (!map.ContainsKey(three))
-                {
-                    map[three] = two;
-                }
+                var canonical = NormalizeToCanonicalThreeLetter(three);
+                map.TryAdd(three, canonical);
+            }
+
+            foreach (var pair in Iso6392BToT)
+            {
+                map[pair.Key] = pair.Value;
+                map.TryAdd(pair.Value, pair.Value);
+            }
+
+            foreach (var pair in ManualIso6392)
+            {
+                map.TryAdd(pair.Value, pair.Value);
             }
 
             return map;

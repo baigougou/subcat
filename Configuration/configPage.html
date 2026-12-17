@@ -4,7 +4,7 @@
     <title>SubtitleCat</title>
 </head>
 <body>
-<div id="SubtitleCatConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="SubtitleCatConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
     <div data-role="content">
         <div class="content-primary">
             <form id="SubtitleCatConfigForm">
@@ -28,10 +28,32 @@
                     <input is="emby-input" type="number" id="RequestTimeoutSeconds" min="5" max="60" label="Request timeout (seconds)" />
                 </div>
                 <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="MaxPerLanguage">Max results per language</label>
-                    <input is="emby-input" type="number" id="MaxPerLanguage" min="1" max="10" label="Max results per language" />
+                    <label class="inputLabel inputLabelUnfocused" for="MaxPerLanguage">Max results per language (manual search)</label>
+                    <input is="emby-input" type="number" id="MaxPerLanguage" min="1" max="10" label="Max results per language (manual search)" />
                     <div class="fieldDescription">
-                        How many subtitle rows to offer for the same language. Keep this at 1: Jellyfin appends .0/.1/.2 rather than overwriting, so several rows for one language become several files next to the video.
+                        How many subtitle rows to offer per language in manual searches. Automated tasks always cap at 1 to prevent duplicate files.
+                    </div>
+                </div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="ChineseVariantPreference">Chinese script preference</label>
+                    <select is="emby-select" id="ChineseVariantPreference" class="emby-select-withcolor emby-select">
+                        <option value="PreferSimplified">Prefer Simplified (zh-CN), fall back to Traditional</option>
+                        <option value="SimplifiedOnly">Simplified only (zh-CN)</option>
+                        <option value="PreferTraditional">Prefer Traditional (zh-TW), fall back to Simplified</option>
+                        <option value="TraditionalOnly">Traditional only (zh-TW)</option>
+                        <option value="Any">Any (site order)</option>
+                    </select>
+                    <div class="fieldDescription">
+                        Controls Simplified vs. Traditional Chinese when Jellyfin asks for generic Chinese (chi / zho / zh). Explicit zh-CN or zh-TW requests always honor the request.
+                    </div>
+                </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="SkipIfSubtitleExists" />
+                        <span>Skip automated downloads if a local subtitle already exists</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">
+                        Prevents duplicate .0/.1/.2 subtitle files by skipping scheduled downloads when an equivalent-language external subtitle (e.g. .chi/.zho/.zh/.chs) already exists next to the video or was just downloaded. Manual searches are never skipped.
                     </div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
@@ -46,10 +68,10 @@
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label>
                         <input is="emby-checkbox" type="checkbox" id="RequireTitleTokenMatch" />
-                        <span>Require the result to match the title</span>
+                        <span>Require strict title / episode / code matching</span>
                     </label>
                     <div class="fieldDescription checkboxFieldDescription">
-                        Requires a result to share a word with the title you searched for. Turn this off to see subtitlecat's raw results, including its year-only fallbacks.
+                        Requires whole-word title match, exact media code when detected, and matching season/episode for TV shows. Turn this off to see subtitlecat's raw unfiltered results.
                     </div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
@@ -58,7 +80,7 @@
                         <span>Prefer subtitles written in the requested language</span>
                     </label>
                     <div class="fieldDescription checkboxFieldDescription">
-                        subtitlecat labels each result with the language it was translated from. A result sourced from the language you asked for is the original; the others are machine translations, which is where the stray &lt;b&gt; tags and half-translated lines come from. Playback still falls back to a translation when no original exists.
+                        subtitlecat labels each result with the language it was translated from. A result sourced from the language you asked for is the original; the others are machine translations. Still falls back to a translation when no original exists.
                     </div>
                 </div>
                 <div>
@@ -72,16 +94,29 @@
 </div>
 <script type="text/javascript">
     var SubtitleCatConfig = {
-        pluginUniqueId: 'f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31'
+        pluginUniqueId: 'f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31',
+        chineseVariantsByIndex: ['Any', 'PreferSimplified', 'SimplifiedOnly', 'PreferTraditional', 'TraditionalOnly']
     };
 
     (function () {
+        function normalizeChineseVariant(value) {
+            if (typeof value === 'number' && SubtitleCatConfig.chineseVariantsByIndex[value]) {
+                return SubtitleCatConfig.chineseVariantsByIndex[value];
+            }
+            if (typeof value === 'string' && SubtitleCatConfig.chineseVariantsByIndex.indexOf(value) !== -1) {
+                return value;
+            }
+            return 'PreferSimplified';
+        }
+
         function loadConfig(view) {
             Dashboard.showLoadingMsg();
             ApiClient.getPluginConfiguration(SubtitleCatConfig.pluginUniqueId).then(function (config) {
                 view.querySelector('#MaxCandidates').value = config.MaxCandidates;
                 view.querySelector('#RequestTimeoutSeconds').value = config.RequestTimeoutSeconds;
                 view.querySelector('#MaxPerLanguage').value = config.MaxPerLanguage;
+                view.querySelector('#ChineseVariantPreference').value = normalizeChineseVariant(config.ChineseVariantPreference);
+                view.querySelector('#SkipIfSubtitleExists').checked = config.SkipIfSubtitleExists !== false;
                 view.querySelector('#ExcludeBadlyRated').checked = config.ExcludeBadlyRated;
                 view.querySelector('#RequireTitleTokenMatch').checked = config.RequireTitleTokenMatch;
                 view.querySelector('#PreferRequestedLanguageAsSource').checked = config.PreferRequestedLanguageAsSource;
@@ -102,6 +137,8 @@
                     config.MaxCandidates = parseInt(view.querySelector('#MaxCandidates').value, 10) || 5;
                     config.RequestTimeoutSeconds = parseInt(view.querySelector('#RequestTimeoutSeconds').value, 10) || 15;
                     config.MaxPerLanguage = parseInt(view.querySelector('#MaxPerLanguage').value, 10) || 1;
+                    config.ChineseVariantPreference = view.querySelector('#ChineseVariantPreference').value || 'PreferSimplified';
+                    config.SkipIfSubtitleExists = view.querySelector('#SkipIfSubtitleExists').checked;
                     config.ExcludeBadlyRated = view.querySelector('#ExcludeBadlyRated').checked;
                     config.RequireTitleTokenMatch = view.querySelector('#RequireTitleTokenMatch').checked;
                     config.PreferRequestedLanguageAsSource = view.querySelector('#PreferRequestedLanguageAsSource').checked;
