@@ -28,7 +28,15 @@ jobs:
         run: dotnet build Jellyfin.Plugin.SubtitleCat.csproj -c Release --no-restore
 
       - name: Run unit tests
-        run: dotnet test tests/Jellyfin.Plugin.SubtitleCat.Tests/Jellyfin.Plugin.SubtitleCat.Tests.csproj -c Release
+        shell: bash
+        run: |
+          set -o pipefail
+          if ! dotnet test tests/Jellyfin.Plugin.SubtitleCat.Tests/Jellyfin.Plugin.SubtitleCat.Tests.csproj -c Release --logger "console;verbosity=detailed" 2>&1 | tee test_output.log; then
+            grep -E "Failed |Error Message:|Expected:|Actual:|Assert\.|Exception" -A 2 test_output.log | head -n 25 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+            exit 1
+          fi
 
       - name: Publish plugin files
         run: dotnet publish Jellyfin.Plugin.SubtitleCat.csproj -c Release --no-restore -o publish
