@@ -107,7 +107,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             // Common English words that appear before years or sequel numbers
             "THE", "AND", "FOR", "WITH", "FROM", "INTO", "OVER", "UNDER", "AFTER", "BEFORE",
             "MAN", "MEN", "WAR", "WARS", "DAY", "DAYS", "YEAR", "YEARS", "AGE", "END", "TOP", "NEW", "OLD", "BAD", "BIG",
-            "RED", "BLUE", "DARK", "DEAD", "FAST", "LAST", "LOST", "LOVE", "STAR", "IRON", "KING", "LION", "BEAR", "BOYS",
+            "RED", "BLUE", "DARK", "DEAD", "FAST", "LAST", "LOST", "LOVE", "IRON", "KING", "LION", "BEAR", "BOYS",
             "DUNE", "AVATAR", "MATRIX", "ALIEN", "ALIENS", "ROCKY", "RAMBO", "SHREK", "CREED", "JOKER", "LOGAN", "BLADE",
             "OCEAN", "SPEED", "TAKEN", "DRIVE", "TRAIN", "HOUSE", "WORLD", "NIGHT", "LIGHT", "BLACK", "WHITE", "GREEN",
             "MOVIE", "FILM", "SHOW", "LIVE", "ZERO", "ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE", "TEN",
