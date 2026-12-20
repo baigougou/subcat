@@ -37,9 +37,10 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             @"^(?:(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]{0,30}\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online)\s*[@_\-\s]+)+",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        // Strip trailing website/domain watermarks such as "IPX-347-nyap2p.com" or "ABW-108_hhd800.com".
+        // Strip trailing website/domain watermarks such as "IPX-347-nyap2p.com" or "ABW-108_489155.com"
+        // without consuming the catalog number ("-347") preceding the domain.
         private static readonly Regex TrailingDomainSuffix = new(
-            @"(?:[-_@\s]+(?:www\.)?[a-z0-9][a-z0-9-]{1,30}\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online))+$",
+            @"(?:[-_@\s]+(?:www\.)?(?:[a-z][a-z0-9]{1,24}(?:-[a-z][a-z0-9]{1,20})?|[0-9]{2,12}[a-z0-9]{0,12})\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online))+$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // Trailing version suffix that may appear directly attached to digits (e.g. ABW-108UC, ABW-108C, FC2-PPV-1234567C).
