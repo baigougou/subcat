@@ -8,6 +8,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using HtmlAgilityPack;
+using Jellyfin.Plugin.SubtitleCat.Util;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.SubtitleCat.Providers
@@ -272,10 +273,19 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
         }
 
         /// <summary>
-        /// Downloads the raw bytes of a .srt file and verifies it is genuine
-        /// subtitle content (not an empty response, HTML error page, or garbage).
+        /// Downloads the raw bytes of a .srt file and verifies it is genuine,
+        /// properly timed, target-language subtitle content.
         /// </summary>
-        public async Task<byte[]?> DownloadSubtitleAsync(string absoluteSrtUrl, CancellationToken cancellationToken)
+        public Task<byte[]?> DownloadSubtitleAsync(string absoluteSrtUrl, CancellationToken cancellationToken)
+        {
+            return DownloadValidatedSubtitleAsync(absoluteSrtUrl, localVideoDurationMs: null, requestedLanguage: null, cancellationToken);
+        }
+
+        public async Task<byte[]?> DownloadValidatedSubtitleAsync(
+            string absoluteSrtUrl,
+            long? localVideoDurationMs,
+            string? requestedLanguage,
+            CancellationToken cancellationToken)
         {
             if (!absoluteSrtUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 && !absoluteSrtUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -292,18 +302,35 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 return null;
             }
 
-            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            var rawBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+            var bytes = ThunderClient.NormalizeTextEncodingToUtf8(rawBytes);
 
             if (!LooksLikeValidSrt(bytes))
             {
                 _logger.LogWarning(
                     "subtitlecat.com returned invalid or non-SRT payload ({Bytes} bytes) for {Url}",
-                    bytes.Length,
+                    rawBytes.Length,
                     absoluteSrtUrl);
                 return null;
             }
 
-            return bytes;
+            var cleaned = SubtitleContentAnalyzer.StripLeadingSpamCues(bytes, "srt");
+            var analysis = SubtitleContentAnalyzer.Analyze(cleaned, "srt");
+            if (!SubtitleContentAnalyzer.IsAcceptableContent(
+                    analysis,
+                    "srt",
+                    localVideoDurationMs,
+                    requestedLanguage,
+                    out var reason))
+            {
+                _logger.LogWarning(
+                    "subtitlecat.com: rejecting downloaded SRT {Url} ({Reason}).",
+                    absoluteSrtUrl,
+                    reason);
+                return null;
+            }
+
+            return cleaned;
         }
 
         internal static bool LooksLikeValidSrt(byte[] bytes)

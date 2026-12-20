@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.SubtitleCat.Util;
 using Microsoft.Extensions.Logging;
 
 namespace Jellyfin.Plugin.SubtitleCat.Providers
@@ -33,6 +34,13 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
 
         private readonly HttpClient _httpClient;
         private readonly ILogger _logger;
+
+        static ThunderClient()
+        {
+            // Required on .NET Core / .NET 8+ so GB18030 (54936) and GBK (936) legacy
+            // Chinese subtitles decode cleanly to UTF-8 instead of throwing NotSupportedException.
+            Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        }
 
         public ThunderClient(HttpClient httpClient, ILogger logger)
         {
@@ -159,7 +167,17 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             }
         }
 
-        public async Task<byte[]?> DownloadSubtitleAsync(string url, string format, CancellationToken cancellationToken)
+        public Task<byte[]?> DownloadSubtitleAsync(string url, string format, CancellationToken cancellationToken)
+        {
+            return DownloadValidatedSubtitleAsync(url, format, localVideoDurationMs: null, requestedLanguage: null, cancellationToken);
+        }
+
+        public async Task<byte[]?> DownloadValidatedSubtitleAsync(
+            string url,
+            string format,
+            long? localVideoDurationMs,
+            string? requestedLanguage,
+            CancellationToken cancellationToken)
         {
             if (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                 && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
@@ -187,11 +205,28 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 return null;
             }
 
-            return normalized;
+            var cleaned = SubtitleContentAnalyzer.StripLeadingSpamCues(normalized, format);
+            var analysis = SubtitleContentAnalyzer.Analyze(cleaned, format);
+            if (!SubtitleContentAnalyzer.IsAcceptableContent(
+                    analysis,
+                    format,
+                    localVideoDurationMs,
+                    requestedLanguage,
+                    out var reason))
+            {
+                _logger.LogWarning(
+                    "Thunder: rejecting downloaded {Format} subtitle {Url} ({Reason}).",
+                    format,
+                    url,
+                    reason);
+                return null;
+            }
+
+            return cleaned;
         }
 
         /// <summary>
-        /// Normalizes UTF-16 or legacy GB18030/GBK subtitle files (common in Xunlei's
+        /// Normalizes UTF-16 or legacy GB18030/GBK/Big5 subtitle files (common in Xunlei's
         /// archive) to UTF-8 so Jellyfin players render Chinese characters cleanly.
         /// </summary>
         internal static byte[] NormalizeTextEncodingToUtf8(byte[] bytes)
@@ -221,6 +256,19 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 return Encoding.UTF8.GetBytes(text);
             }
 
+            // Heuristic for BOM-less UTF-16 LE / BE (interleaved NUL bytes on ASCII timestamps).
+            if (bytes.Length >= 16 && bytes[1] == 0x00 && bytes[3] == 0x00 && bytes[0] != 0x00)
+            {
+                var text = Encoding.Unicode.GetString(bytes);
+                return Encoding.UTF8.GetBytes(text);
+            }
+
+            if (bytes.Length >= 16 && bytes[0] == 0x00 && bytes[2] == 0x00 && bytes[1] != 0x00)
+            {
+                var text = Encoding.BigEndianUnicode.GetString(bytes);
+                return Encoding.UTF8.GetBytes(text);
+            }
+
             // Valid UTF-8 without BOM -> keep as-is.
             try
             {
@@ -230,24 +278,35 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             }
             catch (DecoderFallbackException)
             {
-                // Non-UTF-8 bytes; try GB18030 / GBK if code pages are available in the host runtime.
+                // Non-UTF-8 bytes; decode using GB18030 / GBK / Big5 registered via CodePagesEncodingProvider.
             }
 
-            foreach (var codePage in new[] { 54936, 936 })
+            foreach (var codePage in new[] { 54936, 936, 950 })
             {
                 try
                 {
-                    var encoding = Encoding.GetEncoding(codePage);
+                    var encoding = Encoding.GetEncoding(
+                        codePage,
+                        EncoderFallback.ReplacementFallback,
+                        DecoderFallback.ExceptionFallback);
                     var text = encoding.GetString(bytes);
                     return Encoding.UTF8.GetBytes(text);
                 }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or DecoderFallbackException)
                 {
-                    // Code page provider not registered; try next or fall back to raw bytes.
+                    // Try next encoding.
                 }
             }
 
-            return bytes;
+            try
+            {
+                var lenientGb = Encoding.GetEncoding(54936);
+                return Encoding.UTF8.GetBytes(lenientGb.GetString(bytes));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                return bytes;
+            }
         }
 
         internal static bool LooksLikeValidSubtitle(byte[] bytes, string format)
@@ -269,10 +328,22 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 return false;
             }
 
-            return format.ToLowerInvariant() switch
+            var lower = format.ToLowerInvariant();
+            if (lower is "ass" or "ssa")
             {
-                "ass" or "ssa" => probe.Contains("[Script Info]", StringComparison.OrdinalIgnoreCase)
-                                  || probe.Contains("Dialogue:", StringComparison.OrdinalIgnoreCase),
+                var hasAssStructure = probe.Contains("[Script Info]", StringComparison.OrdinalIgnoreCase)
+                                      || probe.Contains("Dialogue:", StringComparison.OrdinalIgnoreCase);
+                if (!hasAssStructure)
+                {
+                    return false;
+                }
+
+                // Immediately reject Bilibili / AcPlay / DanmakuFactory scrolling bullet-comment files.
+                return !SubtitleContentAnalyzer.Analyze(bytes, lower).IsDanmaku;
+            }
+
+            return lower switch
+            {
                 "srt" or "vtt" => SrtOrVttTimestamp.IsMatch(probe),
                 "sub" => trimmed.Length >= 16,
                 _ => false,

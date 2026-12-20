@@ -21,6 +21,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
 
         public string? MediaCode { get; init; }
 
+        public IReadOnlyList<string>? AllowedMediaCodes { get; init; }
+
         public int? Season { get; init; }
 
         public int? Episode { get; init; }
@@ -69,6 +71,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             var isEpisodeSearch = context.Season.HasValue && context.Episode.HasValue;
             var scored = new List<(TitleSearchResult Result, int Score)>(candidates.Count);
 
+            var allowedCodes = context.AllowedMediaCodes is { Count: > 0 }
+                ? context.AllowedMediaCodes
+                : (!string.IsNullOrWhiteSpace(context.MediaCode) ? new[] { context.MediaCode! } : Array.Empty<string>());
+            var hasAllowedCodes = allowedCodes.Count > 0;
+
             foreach (var candidate in candidates)
             {
                 if (config.ExcludeBadlyRated && candidate.IsRatedBad)
@@ -82,23 +89,31 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                     StringComparer.Ordinal);
                 var candidateMeta = ReleaseMetadataParser.Parse(candidate.Title);
 
-                var codeMatch = !string.IsNullOrWhiteSpace(context.MediaCode)
-                    && MediaCodeExtractor.ContainsMatchingCode(context.MediaCode, candidate.Title);
+                var codeMatch = hasAllowedCodes
+                    && MediaCodeExtractor.ContainsAnyMatchingCode(allowedCodes, candidate.Title);
 
                 // Gate 1: Strict media-code gate.
-                // When searching by a verified media code (e.g. ABP-984), never accept
-                // a different catalog code (e.g. ABP-123) or an unrelated title.
-                if (context.IsCodeQuery && !string.IsNullOrWhiteSpace(context.MediaCode) && !codeMatch)
+                // When searching by a verified media code (e.g. ABP-984 or parent-folder CWPBD-138),
+                // never accept a different catalog code (e.g. ABP-123) or an unrelated title.
+                if (context.IsCodeQuery && hasAllowedCodes && !codeMatch)
                 {
                     continue;
                 }
 
-                // If the local item has a media code and the candidate explicitly carries
+                // If the local item has verified media code(s) and the candidate explicitly carries
                 // a *different* media code, reject it even on title fallback queries.
-                if (!string.IsNullOrWhiteSpace(context.MediaCode) && !codeMatch)
+                if (hasAllowedCodes && !codeMatch)
                 {
                     var candidateCodes = MediaCodeExtractor.ExtractAll(candidate.Title);
                     if (candidateCodes.Count > 0)
+                    {
+                        continue;
+                    }
+
+                    // For coded AV items, only allow codeless fallback titles when a descriptive
+                    // multi-word folder/movie title matches >= 80% (at least 3 tokens).
+                    var fallbackMatches = CountTokenMatches(queryTokens, titleWords, normalizedTitle);
+                    if (queryTokens.Count < 3 || fallbackMatches < Math.Max(3, (int)Math.Ceiling(queryTokens.Count * 0.8)))
                     {
                         continue;
                     }
@@ -133,7 +148,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 var tokenMatches = CountTokenMatches(queryTokens, titleWords, normalizedTitle);
                 if (config.RequireTitleTokenMatch && !codeMatch && queryTokens.Count > 0)
                 {
-                    var minRequired = MinimumRequiredTokenMatches(queryTokens.Count);
+                    var minRequired = MinimumRequiredTokenMatches(queryTokens.Count, isEpisodeSearch);
                     if (tokenMatches < minRequired)
                     {
                         continue;
@@ -319,14 +334,15 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             return localCut != candidateCut || (localCut && candidateCut);
         }
 
-        private static int MinimumRequiredTokenMatches(int tokenCount)
+        private static int MinimumRequiredTokenMatches(int tokenCount, bool isEpisodeSearch = false)
         {
             return tokenCount switch
             {
                 <= 0 => 0,
                 1 => 1,
                 2 => 2,
-                _ => (int)Math.Ceiling(tokenCount * 0.6),
+                3 => isEpisodeSearch ? 2 : 3,
+                _ => (int)Math.Ceiling(tokenCount * 0.75),
             };
         }
 

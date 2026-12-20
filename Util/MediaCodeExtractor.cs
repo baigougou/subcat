@@ -8,8 +8,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
     /// <summary>
     /// Extracts catalog/JAV/FC2 media codes (such as ABP-984, ABW-108-UC,
     /// hhd800.com@ABW-108, FC2-PPV-4889513, FC2-4889513, 300MIUM-123,
-    /// 010120-001, T28-123) while avoiding false positives on regular movies,
-    /// TV episodes, years, and codec/release tags.
+    /// CW3D2BD-04, LAFBD-56, MKBD-S94, 010120-001, T28-123) while avoiding
+    /// false positives on regular movies, TV episodes, years, and codec tags.
     /// </summary>
     internal static class MediaCodeExtractor
     {
@@ -28,8 +28,18 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             @"^(?:\s*[\[\(【]\s*(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]*\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online)[^\]\)】]*[\]\)】]\s*[-_@\s]*)+",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        // Strip leading non-code quality brackets such as "[FHD]STAR-467", "[HD]", "[4K]", "[中字]", "[無碼]".
+        private static readonly Regex LeadingQualityBracket = new(
+            @"^(?:\s*[\[\(【]\s*(?:FHD|UHD|HD|SD|4K|8K|1080P|720P|2160P|BD|DVD|中字|中文|中文字幕|無碼|无码|有碼|有码|流出|破解|UNCENSORED|SUB|CHS|CHT)\s*[\]\)】]\s*[-_@\s]*)+",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         private static readonly Regex LeadingDomainPrefix = new(
             @"^(?:(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]{0,30}\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online)\s*[@_\-\s]+)+",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // Strip trailing website/domain watermarks such as "IPX-347-nyap2p.com" or "ABW-108_hhd800.com".
+        private static readonly Regex TrailingDomainSuffix = new(
+            @"(?:[-_@\s]+(?:www\.)?[a-z0-9][a-z0-9-]{1,30}\.(?:com|net|org|cc|la|me|tv|cn|jp|xyz|info|biz|top|club|vip|io|co|pw|gg|to|pro|site|online))+$",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // Trailing version suffix that may appear directly attached to digits (e.g. ABW-108UC, ABW-108C, FC2-PPV-1234567C).
@@ -46,15 +56,20 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             @"(?<![A-Z0-9])(?<date>(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{2}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))[-_](?<num>\d{3})" + TrailingBoundary,
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        // Alphanumeric prefixes containing digits (e.g. 300MIUM-123, 259LUXU-1234,
-        // 200GANA-2500, 546EROFV-123, T28-123, S2MBD-001) require an explicit - or _ separator.
-        private static readonly Regex AlphaNumHyphenCode = new(
-            @"(?<![A-Z0-9])(?<prefix>(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{2,8})(?<sep>[-_])(?<num>\d{3,6})" + TrailingBoundary,
+        // Matches S-series uncensored Blu-ray codes such as MKBD-S94, CWPBD-S12, KPBD-S05.
+        private static readonly Regex SeriesSubPrefixCode = new(
+            @"(?<![A-Z0-9])(?<prefix>[A-Z]{3,7})[-_](?<snum>S\d{2,4})" + TrailingBoundary,
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        // Pure-letter prefixes with explicit hyphen/underscore separator (e.g. ABP-984, ABW-108-UC, ABW-108UC, HEYZO-1234).
+        // Alphanumeric prefixes containing digits (e.g. 300MIUM-123, 259LUXU-1234,
+        // 200GANA-2500, 546EROFV-123, T28-123, S2MBD-001, CW3D2BD-04, SM3D2DBD-17) require an explicit - or _ separator.
+        private static readonly Regex AlphaNumHyphenCode = new(
+            @"(?<![A-Z0-9])(?<prefix>(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{2,9})(?<sep>[-_])(?<num>\d{2,6})" + TrailingBoundary,
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        // Pure-letter prefixes with explicit hyphen/underscore separator (e.g. ABP-984, ABW-108-UC, LAFBD-56, HEYZO-1234).
         private static readonly Regex LetterHyphenCode = new(
-            @"(?<![A-Z0-9])(?<prefix>[A-Z]{2,6})(?<sep>[-_])(?<num>\d{2,6})" + TrailingBoundary,
+            @"(?<![A-Z0-9])(?<prefix>[A-Z]{2,7})(?<sep>[-_])(?<num>\d{2,6})" + TrailingBoundary,
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         // Pure-letter prefixes with space or no separator (e.g. abw108, abw108uc, ssis088, ABP 984).
@@ -67,15 +82,23 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             @"(?:[-_.\s](?:UC|CH|CHS|CHT|C)(?=$|[-_.\s])|\d(?:UC|CH|CHS|CHT|C)$)",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private static readonly Regex DiscOrSeasonSubfolder = new(
+            @"^(?:CD\s*\d+|DISC\s*\d+|DISK\s*\d+|PART\s*\d+|DVD\s*\d+|SEASON\s*\d+|S\d{1,2}|SPECIALS)$",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex GenericOpaqueStem = new(
+            @"^(?:\d{1,4}|[0-9a-f]{16,64}|movie|video|film|main|full|hd|fhd|uhd|4k|1080p|720p|part\s*\d+|cd\s*\d+|disc\s*\d+)$",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
         private static readonly HashSet<string> ExcludedPrefixes = new(StringComparer.OrdinalIgnoreCase)
         {
-            // Episode / disc / volume / part markers
+            // Episode / disc / volume / part / structural markers
             "EP", "E", "S", "SE", "SEASON", "EPISODE", "PART", "PT", "VOL", "CD", "DISC", "DISK", "CHAPTER", "CH",
-            "OVA", "OAD", "OAV", "SP", "NCOP", "NCED", "OP", "ED",
+            "OVA", "OAD", "OAV", "SP", "NCOP", "NCED", "OP", "ED", "ACT", "CASE", "SCENE", "SC", "STAGE", "TYPE", "LEVEL",
             // Video & audio codecs / technical tags
             "HDR", "SDR", "DV", "DOVI", "HEVC", "AVC", "H264", "H265", "X264", "X265", "MPEG", "MPG", "MP", "VP", "AV",
             "AAC", "AC", "EAC", "DD", "DDP", "DTS", "DTSHD", "FLAC", "PCM", "LPCM", "OPUS", "TRUEHD", "ATMOS",
-            "BIT", "FPS", "KBPS", "MBPS",
+            "BIT", "FPS", "KBPS", "MBPS", "UTF", "ISO", "WIN", "SHA", "MD",
             // Sources & resolutions
             "BD", "BDRIP", "BRRIP", "BLURAY", "DVD", "DVDRIP", "WEB", "WEBDL", "WEBRIP", "HDTV", "UHD", "FHD", "HD", "SD",
             "REMUX", "CAM", "TS", "TC", "RAW", "SUB", "DUB",
@@ -110,21 +133,53 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
         }
 
         /// <summary>
-        /// Extracts a media code from a full media path: inspects the filename
-        /// first, and if none is found (e.g. "ABW-108-UC/1.mp4"), falls back to
-        /// the immediate parent directory name.
+        /// Extracts the primary media code from a full media path: inspects the
+        /// filename first, and if none is found (e.g. "ABW-108-UC/1.mp4"), falls
+        /// back to the immediate parent directory name.
         /// </summary>
         public static string? ExtractFromPath(string? mediaPath, bool allowParentFolderFallback = true)
         {
+            var codes = ExtractCodesFromPath(mediaPath, allowParentFolderFallback);
+            return codes.Count > 0 ? codes[0] : null;
+        }
+
+        /// <summary>
+        /// Extracts all verified media codes from a media path: checks the video
+        /// filename AND (when <paramref name="allowParentFolderFallback"/> is true)
+        /// the parent folder (or grandparent folder if the parent is a disc folder).
+        /// When a filename carries a typo (e.g. "CWPDB-138_4.mkv") inside a cleanly
+        /// named parent folder ("[CWPBD-138] Catwalk Poison 138"), both codes are
+        /// returned in priority order so search and ranking can match either.
+        /// </summary>
+        public static IReadOnlyList<string> ExtractCodesFromPath(string? mediaPath, bool allowParentFolderFallback = true)
+        {
             if (string.IsNullOrWhiteSpace(mediaPath))
             {
-                return null;
+                return Array.Empty<string>();
             }
 
-            var fromFile = Extract(mediaPath);
-            if (!string.IsNullOrWhiteSpace(fromFile) || !allowParentFolderFallback)
+            var results = new List<string>();
+            var seenKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void AddCode(string? code)
             {
-                return fromFile;
+                if (string.IsNullOrWhiteSpace(code))
+                {
+                    return;
+                }
+
+                var key = CanonicalComparisonKey(code) ?? code;
+                if (seenKeys.Add(key))
+                {
+                    results.Add(code);
+                }
+            }
+
+            AddCode(Extract(mediaPath));
+
+            if (!allowParentFolderFallback)
+            {
+                return results;
             }
 
             try
@@ -135,7 +190,16 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                     var folderName = Path.GetFileName(dir.TrimEnd('/', '\\'));
                     if (!string.IsNullOrWhiteSpace(folderName))
                     {
-                        return Extract(folderName);
+                        if (DiscOrSeasonSubfolder.IsMatch(folderName.Trim()))
+                        {
+                            var grandDir = Path.GetDirectoryName(dir.TrimEnd('/', '\\'));
+                            var grandName = string.IsNullOrWhiteSpace(grandDir) ? null : Path.GetFileName(grandDir.TrimEnd('/', '\\'));
+                            AddCode(Extract(grandName));
+                        }
+                        else
+                        {
+                            AddCode(Extract(folderName));
+                        }
                     }
                 }
             }
@@ -144,12 +208,61 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 // Ignore malformed paths.
             }
 
-            return null;
+            return results;
         }
 
         /// <summary>
-        /// Strips leading site/ad prefixes (e.g. "hhd800.com@", "[Thz.la]") and
-        /// known media file extensions.
+        /// Resolves trusted media codes for a subtitle search request. Prefers codes
+        /// present in the actual file/folder path and avoids trusting hallucinated
+        /// scraper codes in <paramref name="metadataName"/> when the local filename
+        /// is already a descriptive non-coded title (such as Western scenes).
+        /// </summary>
+        public static IReadOnlyList<string> ExtractTrustedCodes(
+            string? mediaPath,
+            string? metadataName,
+            bool allowParentFolderFallback = true)
+        {
+            var pathCodes = ExtractCodesFromPath(mediaPath, allowParentFolderFallback);
+            if (pathCodes.Count > 0)
+            {
+                return pathCodes;
+            }
+
+            var metaCode = Extract(metadataName);
+            if (string.IsNullOrWhiteSpace(metaCode))
+            {
+                return Array.Empty<string>();
+            }
+
+            // Accept metadataName's code only when there is no local path or the local
+            // filename is opaque/generic (e.g. "1.mp4", "video.mp4", hash name).
+            if (string.IsNullOrWhiteSpace(mediaPath) || IsGenericOrOpaqueFileStem(mediaPath))
+            {
+                return new[] { metaCode };
+            }
+
+            return Array.Empty<string>();
+        }
+
+        internal static bool IsGenericOrOpaqueFileStem(string? mediaPath)
+        {
+            if (string.IsNullOrWhiteSpace(mediaPath))
+            {
+                return true;
+            }
+
+            var stem = CleanNoisePrefixes(mediaPath).Trim();
+            if (stem.Length <= 3 || GenericOpaqueStem.IsMatch(stem))
+            {
+                return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Strips leading site/ad prefixes (e.g. "hhd800.com@", "[Thz.la]", "[FHD]"),
+        /// trailing domain watermarks (e.g. "-nyap2p.com"), and known media file extensions.
         /// </summary>
         public static string CleanNoisePrefixes(string? value)
         {
@@ -164,7 +277,9 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             {
                 previous = text;
                 text = LeadingBracketDomain.Replace(text, string.Empty).Trim();
+                text = LeadingQualityBracket.Replace(text, string.Empty).Trim();
                 text = LeadingDomainPrefix.Replace(text, string.Empty).Trim();
+                text = TrailingDomainSuffix.Replace(text, string.Empty).Trim();
             }
             while (!string.Equals(text, previous, StringComparison.Ordinal));
 
@@ -243,13 +358,30 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 }
             }
 
-            // 3. Explicit hyphen/underscore pure-letter codes (ABP-984, ABW-108-UC, HEYZO-1234).
+            // 3. Series S-number codes (e.g. MKBD-S94, CWPBD-S12).
+            foreach (Match seriesMatch in SeriesSubPrefixCode.Matches(text))
+            {
+                var prefix = seriesMatch.Groups["prefix"].Value.ToUpperInvariant();
+                if (ExcludedPrefixes.Contains(prefix))
+                {
+                    continue;
+                }
+
+                var snum = seriesMatch.Groups["snum"].Value.ToUpperInvariant();
+                var normalized = $"{prefix}-{snum}";
+                if (seen.Add(normalized))
+                {
+                    results.Add(normalized);
+                }
+            }
+
+            // 4. Explicit hyphen/underscore pure-letter codes (ABP-984, ABW-108-UC, LAFBD-56, HEYZO-1234).
             AddPatternMatches(LetterHyphenCode, text, results, seen);
 
-            // 4. Explicit hyphen/underscore alphanumeric-prefix codes (300MIUM-123, 259LUXU-1234, T28-123).
+            // 5. Explicit hyphen/underscore alphanumeric-prefix codes (300MIUM-123, 259LUXU-1234, T28-123, CW3D2BD-04).
             AddPatternMatches(AlphaNumHyphenCode, text, results, seen);
 
-            // 5. Compact/space-separated pure-letter codes (abw108, abw108uc, ssis088, ABP 984).
+            // 6. Compact/space-separated pure-letter codes (abw108, abw108uc, ssis088, ABP 984).
             AddPatternMatches(LetterCompactCode, text, results, seen);
 
             return results;
@@ -285,6 +417,28 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             return false;
         }
 
+        /// <summary>
+        /// Returns true if <paramref name="candidateText"/> matches any of the
+        /// verified media codes in <paramref name="expectedCodes"/>.
+        /// </summary>
+        public static bool ContainsAnyMatchingCode(IReadOnlyList<string>? expectedCodes, string? candidateText)
+        {
+            if (expectedCodes is null || expectedCodes.Count == 0 || string.IsNullOrWhiteSpace(candidateText))
+            {
+                return false;
+            }
+
+            foreach (var code in expectedCodes)
+            {
+                if (ContainsMatchingCode(code, candidateText))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
         private static void AddPatternMatches(
             Regex pattern,
             string text,
@@ -310,7 +464,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             }
         }
 
-        private static string? CanonicalComparisonKey(string code)
+        internal static string? CanonicalComparisonKey(string code)
         {
             var trimmed = code.Trim().ToUpperInvariant();
             if (trimmed.StartsWith("FC2-PPV-", StringComparison.Ordinal))
@@ -326,7 +480,14 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             }
 
             var prefix = trimmed.Substring(0, dash);
-            var num = trimmed.Substring(dash + 1).TrimStart('0');
+            var suffix = trimmed.Substring(dash + 1);
+            if (suffix.Length >= 2 && suffix[0] == 'S' && char.IsDigit(suffix[1]))
+            {
+                var sDigits = suffix.Substring(1).TrimStart('0');
+                return $"{prefix}-S{(sDigits.Length == 0 ? "0" : sDigits)}";
+            }
+
+            var num = suffix.TrimStart('0');
             return $"{prefix}-{(num.Length == 0 ? "0" : num)}";
         }
 
@@ -372,8 +533,19 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                     return false;
                 }
 
-                // Require at least 3 digits (e.g. 300MIUM-123, 259LUXU-1234, T28-123, S2MBD-001).
-                return numStr.Length >= 3 && !looksLikeYear && !ResolutionNumbers.Contains(number);
+                if (looksLikeYear || ResolutionNumbers.Contains(number))
+                {
+                    return false;
+                }
+
+                // Studio codes like CW3D2BD-04 or SM3D2DBD-17 start and end with letters and use 2+ digits;
+                // numeric-leading prefixes like 300MIUM-123 or short T28-123 require 3+ digits.
+                if (numStr.Length == 2)
+                {
+                    return prefix.Length >= 4 && char.IsLetter(prefix[0]) && char.IsLetter(prefix[^1]);
+                }
+
+                return numStr.Length >= 3;
             }
 
             if (sep == " ")
@@ -396,7 +568,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return prefix.Length is >= 2 and <= 5 && numStr.Length is >= 3 and <= 5;
             }
 
-            // Explicit hyphen/underscore form (e.g. ABP-984, SSIS-088, HEYZO-1234):
+            // Explicit hyphen/underscore form (e.g. ABP-984, SSIS-088, LAFBD-56, HEYZO-1234):
             if (ResolutionNumbers.Contains(number))
             {
                 return false;
@@ -405,6 +577,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             if (looksLikeYear && prefix.Length >= 4)
             {
                 return false;
+            }
+
+            // 2-digit numbers require at least a 3-letter studio prefix (e.g. LAFBD-56, RHJ-56, XV-151 uses 3 digits).
+            if (numStr.Length == 2)
+            {
+                return prefix.Length >= 3;
             }
 
             return numStr.Length >= 3;

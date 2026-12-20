@@ -1,6 +1,6 @@
 name: "SubtitleCat"
 guid: "f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31"
-version: "1.1.0.0"
+version: "1.2.0.0"
 targetAbi: "10.10.0.0"
 framework: "net8.0"
 owner: "baigougou"
@@ -11,6 +11,10 @@ artifacts:
   - "Jellyfin.Plugin.SubtitleCat.dll"
   - "HtmlAgilityPack.dll"
 changelog: |
+  ## v1.2.0.0
+  - Probe local MP4/MKV container duration in milliseconds and score Thunder candidates by video-duration proximity, eliminating out-of-sync private `.ass` edits (e.g. `FSDSS-437改.ass`), truncated half-subtitles, and split-disc (`CD1`) mismatches, with top-3 download-time timeline/content fallback verification.
+  - Smart parent & grandparent folder search: extract both filename and parent-folder catalog codes (rescuing filename typos like `[CWPBD-138] Catwalk Poison 138/CWPDB-138_4.mkv`), search descriptive parent/grandparent folder titles while ignoring library buckets, actress folders, and collection packs, and block hallucinated scraper codes on non-coded files.
+  - Harden CID & content validation: check CID hits for conflicting codes/episodes/years and low fingerprint scores, register `CodePagesEncodingProvider` so GBK/GB18030 subtitles convert cleanly to UTF-8 on .NET 8, reject AcPlay/Bilibili danmaku `.ass` files and 1-line/repetitive Whisper hallucinations, strip leading casino spam cues, skip bundled promotional ad clips, and support 2-digit/S-series uncensored codes (`CW3D2BD-04`, `LAFBD-56`, `MKBD-S94`) and trailing domain watermarks (`-nyap2p.com`).
   ## v1.1.0.0
   - Add Thunder (Xunlei) as a second built-in Jellyfin subtitle provider (`Thunder (Xunlei)`): calculates video CID hash (head/middle/tail 20 KB SHA-1) for exact time-synced matching first, falls back to cleaned code/title name search with strict accuracy gates, normalizes UTF-16/GB18030 subtitles to UTF-8, and shares duplicate-download protection with SubtitleCat.
   - Full filename & code compatibility: strip ad/website prefixes (`hhd800.com@ABW-108.mp4`, `4k688.com@FC2-PPV-5022782.mp4`, `[Thz.la]ABW-108-UC.mp4`), normalize all FC2 formats (`FC2-PPV-xxxx`, `FC2-xxxx`, `FC2 PPV xxxx`, `FC2xxxx` + numeric fallback query), support tight suffixes (`ABW-108UC`, `ABW-108C`), 7-8 char numeric-prefix codes (`300MIUM-123`, `259LUXU-1234`, `200GANA-2500`), date-style codes (`010120-001`), parent-folder code fallback, all common video extensions (`.rmvb`, `.mpeg`, `.mpg`, `.vob`, `.3gp`, etc.), and optional automated skip for `-C`/`-UC`/`-CH` filenames.

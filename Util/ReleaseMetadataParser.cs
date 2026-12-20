@@ -63,9 +63,17 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
             @"\bSeason\s*(?<season>\d{1,2})\s*(?:Episode|Ep\.?)\s*(?<episode>\d{1,3})\b",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+        private static readonly Regex SeasonEpisodeChinese = new(
+            @"第\s*(?<season>\d{1,2}|[一二三四五六七八九十]{1,3})\s*季[\s._-]*第\s*(?<episode>\d{1,3}|[一二三四五六七八九十百]{1,4})\s*[集话話期]",
+            RegexOptions.Compiled);
+
         private static readonly Regex EpisodeOnlyPattern = new(
             @"(?<![A-Z0-9])(?:EP|E)(?<episode>\d{2,3})(?![A-Z0-9])",
             RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+        private static readonly Regex EpisodeOnlyChinese = new(
+            @"第\s*(?<episode>\d{1,3}|[一二三四五六七八九十百]{1,4})\s*[集话話期]",
+            RegexOptions.Compiled);
 
         private static readonly Regex YearPattern = new(
             @"(?<!\d)(18\d{2}|19\d{2}|20\d{2})(?!\d)",
@@ -208,6 +216,17 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return (season, episode);
             }
 
+            var cnSe = SeasonEpisodeChinese.Match(text);
+            if (cnSe.Success)
+            {
+                var cnSeason = ParseArabicOrChineseInt(cnSe.Groups["season"].Value);
+                var cnEpisode = ParseArabicOrChineseInt(cnSe.Groups["episode"].Value);
+                if (cnSeason.HasValue && cnEpisode.HasValue)
+                {
+                    return (cnSeason.Value, cnEpisode.Value);
+                }
+            }
+
             var epOnly = EpisodeOnlyPattern.Match(text);
             if (epOnly.Success
                 && int.TryParse(epOnly.Groups["episode"].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ep))
@@ -215,7 +234,71 @@ namespace Jellyfin.Plugin.SubtitleCat.Util
                 return (null, ep);
             }
 
+            var cnEpOnly = EpisodeOnlyChinese.Match(text);
+            if (cnEpOnly.Success)
+            {
+                var cnEp = ParseArabicOrChineseInt(cnEpOnly.Groups["episode"].Value);
+                if (cnEp.HasValue)
+                {
+                    return (null, cnEp.Value);
+                }
+            }
+
             return (null, null);
+        }
+
+        private static int? ParseArabicOrChineseInt(string raw)
+        {
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var arabic))
+            {
+                return arabic;
+            }
+
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return null;
+            }
+
+            var total = 0;
+            var current = 0;
+            foreach (var ch in raw.Trim())
+            {
+                var digit = ch switch
+                {
+                    '一' => 1,
+                    '二' => 2,
+                    '三' => 3,
+                    '四' => 4,
+                    '五' => 5,
+                    '六' => 6,
+                    '七' => 7,
+                    '八' => 8,
+                    '九' => 9,
+                    _ => -1,
+                };
+
+                if (digit > 0)
+                {
+                    current = digit;
+                }
+                else if (ch == '十')
+                {
+                    total += (current == 0 ? 1 : current) * 10;
+                    current = 0;
+                }
+                else if (ch == '百')
+                {
+                    total += (current == 0 ? 1 : current) * 100;
+                    current = 0;
+                }
+                else
+                {
+                    return null;
+                }
+            }
+
+            var result = total + current;
+            return result > 0 ? result : null;
         }
 
         private static int? ParseYear(string text)

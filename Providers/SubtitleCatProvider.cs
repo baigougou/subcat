@@ -67,6 +67,14 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             var requestedLanguage = request.Language;
             var requestedTwoLetter = request.TwoLetterISOLanguageName;
 
+            if (request.IsAutomated && VideoDurationProbe.IsPromotionalSpamVideo(request.MediaPath))
+            {
+                _logger.LogInformation(
+                    "SubtitleCat: skipping automated search for promotional/ad clip {MediaPath}.",
+                    request.MediaPath);
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
+
             if (request.IsAutomated
                 && config.SkipHardcodedChineseSuffixes
                 && LanguageMap.IsChineseCode(requestedLanguage ?? requestedTwoLetter)
@@ -117,11 +125,20 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 config.AllowParentFolderCodeFallback);
 
             var localMeta = ReleaseMetadataParser.Parse(request.MediaPath);
-            var mediaCode = MediaCodeExtractor.ExtractFromPath(request.MediaPath, config.AllowParentFolderCodeFallback)
-                            ?? MediaCodeExtractor.Extract(request.Name);
+            var trustedCodes = MediaCodeExtractor.ExtractTrustedCodes(
+                request.MediaPath,
+                request.Name,
+                config.AllowParentFolderCodeFallback);
+            var primaryCode = trustedCodes.Count > 0 ? trustedCodes[0] : null;
+            var localVideoDurationMs = VideoDurationProbe.ProbeDurationMs(request.MediaPath);
+            var folderContext = config.AllowParentFolderCodeFallback
+                ? SearchQueryBuilder.ExtractFolderSearchContext(request.MediaPath, trustedCodes)
+                : FolderSearchContext.Empty;
+
             _logger.LogInformation(
-                "SubtitleCat: extracted media code = {MediaCode}; query plan = {Queries}",
-                mediaCode ?? "<none>",
+                "SubtitleCat: trusted media codes = [{MediaCodes}], durationMs = {DurationMs}; query plan = {Queries}",
+                string.Join(", ", trustedCodes),
+                localVideoDurationMs?.ToString(CultureInfo.InvariantCulture) ?? "<unknown>",
                 string.Join(" | ", queries));
 
             if (queries.Count == 0)
@@ -138,10 +155,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             var results = new List<RemoteSubtitleInfo>();
             var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var perLanguage = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var fallbackUrlsByLanguage = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
 
             var effectiveSeason = request.ParentIndexNumber ?? localMeta.Season;
             var effectiveEpisode = request.IndexNumber ?? localMeta.Episode;
-            var effectiveYear = request.ProductionYear ?? localMeta.Year;
+            var effectiveYear = request.ProductionYear ?? localMeta.Year ?? folderContext.Year;
             var hasLanguageFilter = !string.IsNullOrWhiteSpace(requestedLanguage)
                                     || !string.IsNullOrWhiteSpace(requestedTwoLetter);
 
@@ -151,11 +169,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var query = queries[queryIndex];
-                    var fc2Digits = MediaCodeExtractor.ExtractFc2Digits(mediaCode);
-                    var isCodeQuery = mediaCode != null
-                                      && (string.Equals(query, mediaCode, StringComparison.OrdinalIgnoreCase)
-                                          || (!string.IsNullOrWhiteSpace(fc2Digits)
-                                              && string.Equals(query, fc2Digits, StringComparison.OrdinalIgnoreCase)));
+                    var isCodeQuery = IsMediaCodeQuery(query, trustedCodes);
 
                     _logger.LogInformation(
                         "SubtitleCat: Search query #{Index}/{Total} ({Type}) = \"{Query}\"",
@@ -179,7 +193,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                     {
                         Query = query,
                         IsCodeQuery = isCodeQuery,
-                        MediaCode = mediaCode,
+                        MediaCode = primaryCode,
+                        AllowedMediaCodes = trustedCodes,
                         Season = effectiveSeason,
                         Episode = effectiveEpisode,
                         Year = effectiveYear,
@@ -207,8 +222,8 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                     {
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        var isExactCodeMatch = !string.IsNullOrWhiteSpace(mediaCode)
-                            && MediaCodeExtractor.ContainsMatchingCode(mediaCode, candidate.Title);
+                        var isExactCodeMatch = trustedCodes.Count > 0
+                            && MediaCodeExtractor.ContainsAnyMatchingCode(trustedCodes, candidate.Title);
 
                         _logger.LogDebug(
                             "SubtitleCat: candidate title=\"{Title}\", url={Url}, source={Source}, codeMatch={CodeMatch}",
@@ -235,12 +250,6 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                             .OrderBy(l => LanguageMap.ChinesePreferenceOrder(l.Code, requestedLanguage, config.ChineseVariantPreference))
                             .ToList();
 
-                        _logger.LogDebug(
-                            "SubtitleCat: detail {Url} offered {Count} matching language(s): {Languages}",
-                            candidate.DetailUrl,
-                            orderedLanguages.Count,
-                            string.Join(", ", orderedLanguages.Select(l => l.Code)));
-
                         foreach (var lang in orderedLanguages)
                         {
                             if (!seenUrls.Add(lang.DownloadUrl!))
@@ -248,21 +257,33 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                                 continue;
                             }
 
-                            // Echo Jellyfin's requested language code (e.g. "chi") instead of
-                            // switching it to .NET's ISO 639-2/T code ("zho"), so Jellyfin saves
-                            // the subtitle with the exact tag SubtitleDownloader checks next time.
                             var outputLanguage = LanguageMap.ResolveOutputLanguage(lang.Code, requestedLanguage);
                             var bucketKey = LanguageMap.ToThreeLetter(outputLanguage) ?? outputLanguage;
 
                             perLanguage.TryGetValue(bucketKey, out var alreadyOffered);
                             if (alreadyOffered >= maxPerLanguage)
                             {
+                                // Collect up to 2 backup URLs per language bucket when maxPerLanguage == 1
+                                // so GetSubtitles can fall back if candidate #1 fails duration/content checks.
+                                if (maxPerLanguage == 1)
+                                {
+                                    if (!fallbackUrlsByLanguage.TryGetValue(bucketKey, out var fbList))
+                                    {
+                                        fbList = new List<string>();
+                                        fallbackUrlsByLanguage[bucketKey] = fbList;
+                                    }
+
+                                    if (fbList.Count < 2)
+                                    {
+                                        fbList.Add(lang.DownloadUrl!);
+                                    }
+                                }
+
                                 continue;
                             }
 
                             perLanguage[bucketKey] = alreadyOffered + 1;
 
-                            var token = EncodeToken(lang.DownloadUrl!, outputLanguage, mediaKey);
                             bool? machineTranslated = null;
                             if (!string.IsNullOrWhiteSpace(candidate.SourceLanguage))
                             {
@@ -272,6 +293,7 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                                     requestedTwoLetter);
                             }
 
+                            var token = EncodeToken(lang.DownloadUrl!, outputLanguage, mediaKey, localVideoDurationMs, null);
                             results.Add(new RemoteSubtitleInfo
                             {
                                 Id = token,
@@ -288,13 +310,31 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                             });
                         }
 
-                        if (hasLanguageFilter && results.Count - queryResultCountBefore >= maxPerLanguage)
+                        var haveEnoughBackups = maxPerLanguage > 1
+                            || fallbackUrlsByLanguage.Values.Any(v => v.Count >= 1);
+                        if (hasLanguageFilter && results.Count - queryResultCountBefore >= maxPerLanguage && haveEnoughBackups)
                         {
-                            _logger.LogDebug(
-                                "SubtitleCat: query #{Index} produced {Count} result(s); stopping candidate inspection.",
-                                queryIndex + 1,
-                                results.Count - queryResultCountBefore);
                             break;
+                        }
+                    }
+
+                    // Attach collected fallback URLs to single-result tokens.
+                    if (maxPerLanguage == 1 && fallbackUrlsByLanguage.Count > 0)
+                    {
+                        for (var i = 0; i < results.Count; i++)
+                        {
+                            var info = results[i];
+                            var bucketKey = LanguageMap.ToThreeLetter(info.ThreeLetterISOLanguageName) ?? info.ThreeLetterISOLanguageName;
+                            if (bucketKey is not null
+                                && fallbackUrlsByLanguage.TryGetValue(bucketKey, out var fbUrls)
+                                && fbUrls.Count > 0)
+                            {
+                                var decoded = DecodeToken(info.Id);
+                                if (decoded.FallbackUrls is null || decoded.FallbackUrls.Count == 0)
+                                {
+                                    info.Id = EncodeToken(decoded.Url, decoded.Language, decoded.MediaKey, decoded.VideoDurationMs, fbUrls);
+                                }
+                            }
                         }
                     }
 
@@ -307,15 +347,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
 
                     if (added > 0 && hasLanguageFilter)
                     {
-                        _logger.LogInformation(
-                            "SubtitleCat: already have candidate(s) for {Language}; skipping remaining fallback queries.",
-                            requestedLanguage ?? requestedTwoLetter);
                         break;
                     }
 
                     if (isCodeQuery && added > 0)
                     {
-                        _logger.LogInformation("SubtitleCat: exact media-code match found; skipping title fallback.");
                         break;
                     }
                 }
@@ -341,25 +377,71 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             _logger.LogInformation("SubtitleCat: GetSubtitles called.");
 
             var token = DecodeToken(id);
-            _logger.LogInformation("SubtitleCat: downloading subtitle. Language={Language}, Url={Url}", token.Language, token.Url);
-
             var client = CreateClient();
 
-            var bytes = await client.DownloadSubtitleAsync(token.Url, cancellationToken).ConfigureAwait(false);
-            if (bytes is null)
+            var urls = new List<string> { token.Url };
+            if (token.FallbackUrls is not null)
             {
-                throw new InvalidOperationException($"SubtitleCat: could not download valid SRT subtitle from {token.Url}");
+                foreach (var fb in token.FallbackUrls)
+                {
+                    if (!string.IsNullOrWhiteSpace(fb) && !urls.Contains(fb, StringComparer.OrdinalIgnoreCase))
+                    {
+                        urls.Add(fb);
+                    }
+                }
             }
 
-            _recentDownloads.RecordDownload(token.MediaKey, token.Language);
-            _logger.LogInformation("SubtitleCat: subtitle download completed. Bytes={Bytes}", bytes.Length);
-
-            return new SubtitleResponse
+            foreach (var url in urls)
             {
-                Format = "srt",
-                Language = token.Language,
-                Stream = new MemoryStream(bytes),
-            };
+                cancellationToken.ThrowIfCancellationRequested();
+                _logger.LogInformation("SubtitleCat: downloading subtitle. Language={Language}, Url={Url}", token.Language, url);
+
+                var bytes = await client.DownloadValidatedSubtitleAsync(
+                    url,
+                    token.VideoDurationMs,
+                    token.Language,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (bytes is not null)
+                {
+                    _recentDownloads.RecordDownload(token.MediaKey, token.Language);
+                    _logger.LogInformation("SubtitleCat: subtitle download validated & completed. Bytes={Bytes}", bytes.Length);
+
+                    return new SubtitleResponse
+                    {
+                        Format = "srt",
+                        Language = token.Language,
+                        Stream = new MemoryStream(bytes),
+                    };
+                }
+            }
+
+            throw new InvalidOperationException($"SubtitleCat: no valid SRT subtitle passed verification from {token.Url}");
+        }
+
+        private static bool IsMediaCodeQuery(string query, IReadOnlyList<string> trustedCodes)
+        {
+            if (trustedCodes is null || trustedCodes.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var code in trustedCodes)
+            {
+                if (string.Equals(query, code, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                var fc2Digits = MediaCodeExtractor.ExtractFc2Digits(code);
+                if (!string.IsNullOrWhiteSpace(fc2Digits)
+                    && string.Equals(query, fc2Digits, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private SubtitleCatClient CreateClient()
@@ -414,9 +496,14 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                 : $"Translated from {candidate.SourceLanguage}";
         }
 
-        private static string EncodeToken(string url, string language, string? mediaKey)
+        private static string EncodeToken(
+            string url,
+            string language,
+            string? mediaKey,
+            long? videoDurationMs,
+            IReadOnlyList<string>? fallbackUrls)
         {
-            var payload = JsonSerializer.Serialize(new SubtitleToken(url, language, mediaKey));
+            var payload = JsonSerializer.Serialize(new SubtitleToken(url, language, mediaKey, videoDurationMs, fallbackUrls));
             return Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
         }
 
@@ -427,6 +514,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                    ?? throw new InvalidOperationException("SubtitleCat: malformed subtitle id.");
         }
 
-        private sealed record SubtitleToken(string Url, string Language, string? MediaKey = null);
+        private sealed record SubtitleToken(
+            string Url,
+            string Language,
+            string? MediaKey = null,
+            long? VideoDurationMs = null,
+            IReadOnlyList<string>? FallbackUrls = null);
     }
 }

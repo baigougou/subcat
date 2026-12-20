@@ -19,6 +19,12 @@ namespace Jellyfin.Plugin.SubtitleCat.Tests
         [InlineData("hhd800.com@ABW-108.mp4", "ABW-108")]
         [InlineData("www.kcf9.cc@SSIS-088-UC.rmvb", "SSIS-088")]
         [InlineData("[Thz.la]ABW-108-UC.mp4", "ABW-108")]
+        [InlineData("[FHD]STAR-467.mp4", "STAR-467")]
+        [InlineData("IPX-347-nyap2p.com.mp4", "IPX-347")]
+        [InlineData("[CW3D2BD-04] 3D Catwalk Poison 04 (2011.06.27)", "CW3D2BD-04")]
+        [InlineData("[SM3D2DBD-17] S Model 17", "SM3D2DBD-17")]
+        [InlineData("[LAFBD-56] LaForet Girl 56", "LAFBD-56")]
+        [InlineData("[MKBD-S94] KIRARI 94", "MKBD-S94")]
         [InlineData("FC2-PPV-1234567.mp4", "FC2-PPV-1234567")]
         [InlineData("fc2-ppv-834923.mp4", "FC2-PPV-834923")]
         [InlineData("FC2 PPV 1925457 Weekend limited.mp4", "FC2-PPV-1925457")]
@@ -63,6 +69,28 @@ namespace Jellyfin.Plugin.SubtitleCat.Tests
             Assert.Null(MediaCodeExtractor.ExtractFromPath("/media/ABW-108-UC/1.mp4", allowParentFolderFallback: false));
         }
 
+        [Fact]
+        public void MediaCodeExtractor_ExtractCodesFromPath_CollectsBothFileAndParentFolderCodes()
+        {
+            var codes = MediaCodeExtractor.ExtractCodesFromPath(
+                "/media/wuma/波多野结衣【無碼超清】合集/[CWPBD-138] Catwalk Poison 138 ~ Nasty Sex (2015.11.07)/CWPDB-138_4-fm.sex.mkv",
+                allowParentFolderFallback: true);
+
+            Assert.Equal(2, codes.Count);
+            Assert.Equal("CWPDB-138", codes[0]);
+            Assert.Equal("CWPBD-138", codes[1]);
+        }
+
+        [Fact]
+        public void MediaCodeExtractor_ExtractTrustedCodes_IgnoresHallucinatedScraperCodeOnDescriptiveNonCodedFile()
+        {
+            var codes = MediaCodeExtractor.ExtractTrustedCodes(
+                mediaPath: "/media/usa/Sybil.The.Supermodel.SERIES.MegaPACK/Sybil - [SensualHeat.com] - [2022] - Wife swapping.mp4",
+                metadataName: "MDBM-2503 【Marc Dorcel】STARS～ドーセルガールズ美女ヘブン～");
+
+            Assert.Empty(codes);
+        }
+
         [Theory]
         [InlineData("ABW-108-UC.mp4", true)]
         [InlineData("ABW-108-C.mp4", true)]
@@ -90,10 +118,18 @@ namespace Jellyfin.Plugin.SubtitleCat.Tests
         }
 
         [Fact]
-        public void ReleaseMetadataParser_StripsVariantSuffixFromNonCodeFilename()
+        public void ReleaseMetadataParser_StripsVariantSuffixAndParsesChineseEpisodes()
         {
             var meta = ReleaseMetadataParser.Parse("123abp-uc.mp4");
             Assert.Equal("123abp", meta.CleanTitle);
+
+            var cn1 = ReleaseMetadataParser.Parse("大侦探波罗第9季第1集.ass");
+            Assert.Equal(9, cn1.Season);
+            Assert.Equal(1, cn1.Episode);
+
+            var cn2 = ReleaseMetadataParser.Parse("大侦探波洛 第三季 第十一集.ass");
+            Assert.Equal(3, cn2.Season);
+            Assert.Equal(11, cn2.Episode);
         }
 
         [Fact]
@@ -110,6 +146,49 @@ namespace Jellyfin.Plugin.SubtitleCat.Tests
             Assert.True(queries.Count >= 2);
             Assert.Equal("FC2-PPV-4889513", queries[0]);
             Assert.Equal("4889513", queries[1]);
+        }
+
+        [Fact]
+        public void SearchQueryBuilder_UsesParentFolderCodeAndDescriptiveFolderTitle()
+        {
+            var queries = SearchQueryBuilder.Create(
+                name: "CWPDB-138_4-fm.sex",
+                mediaPath: "/media/wuma/波多野结衣【無碼超清】合集/[CWPBD-138] Catwalk Poison 138 ~ Nasty Sex (2015.11.07)/CWPDB-138_4-fm.sex.mkv",
+                seriesName: null,
+                season: null,
+                episode: null,
+                year: 2015);
+
+            Assert.Equal("CWPDB-138", queries[0]);
+            Assert.Equal("CWPBD-138", queries[1]);
+            Assert.Contains("Catwalk Poison 138 Nasty Sex", queries);
+            Assert.DoesNotContain(queries, q => q.Contains("波多野结衣"));
+        }
+
+        [Fact]
+        public void SearchQueryBuilder_UsesGrandparentDescriptiveTitle_ButIgnoresShortActressFolder()
+        {
+            var descriptiveQueries = SearchQueryBuilder.Create(
+                name: "300MAAN-639-C",
+                mediaPath: "/tmovie/tmoive/JAV_output/あやか20歳トイレでヌいてホテルでハメる女子大生/300MAAN-639/300MAAN-639-C.mp4",
+                seriesName: null,
+                season: null,
+                episode: null,
+                year: null);
+
+            Assert.Equal("300MAAN-639", descriptiveQueries[0]);
+            Assert.Contains("あやか20歳トイレでヌいてホテルでハメる女子大生", descriptiveQueries);
+
+            var actressQueries = SearchQueryBuilder.Create(
+                name: "RBD-712-C",
+                mediaPath: "/tmovie/tmoive/JAV_output/三原ほのか/RBD-712/RBD-712-C.mp4",
+                seriesName: null,
+                season: null,
+                episode: null,
+                year: null);
+
+            Assert.Equal("RBD-712", actressQueries[0]);
+            Assert.DoesNotContain("三原ほのか", actressQueries);
         }
 
         [Fact]
