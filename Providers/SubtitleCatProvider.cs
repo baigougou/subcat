@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Jellyfin.Plugin.SubtitleCat.Configuration;
 using Jellyfin.Plugin.SubtitleCat.Util;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Subtitles;
@@ -18,26 +19,21 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
 {
     /// <summary>
     /// Subtitle provider backed by subtitlecat.com.
-    ///
-    /// NOTE for anyone building this against a different Jellyfin server
-    /// version than the one pinned in the .csproj: if this file fails to
-    /// compile because a property below doesn't exist on
-    /// SubtitleSearchRequest / RemoteSubtitleInfo / SubtitleResponse, that
-    /// almost always means the SDK version moved a field name slightly -
-    /// let your IDE's autocomplete show you the current member names on
-    /// those three types and adjust accordingly. The scraping logic in
-    /// SubtitleCatClient does not depend on the Jellyfin SDK at all and
-    /// should not need any changes.
     /// </summary>
     public class SubtitleCatProvider : ISubtitleProvider
     {
         private readonly IHttpClientFactory _httpClientFactory;
         private readonly ILogger<SubtitleCatProvider> _logger;
+        private readonly RecentDownloadTracker _recentDownloads;
 
-        public SubtitleCatProvider(IHttpClientFactory httpClientFactory, ILogger<SubtitleCatProvider> logger)
+        public SubtitleCatProvider(
+            IHttpClientFactory httpClientFactory,
+            ILogger<SubtitleCatProvider> logger,
+            RecentDownloadTracker recentDownloads)
         {
             _httpClientFactory = httpClientFactory;
             _logger = logger;
+            _recentDownloads = recentDownloads;
         }
 
         /// <inheritdoc />
@@ -50,89 +46,402 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
         /// <inheritdoc />
         public async Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
         {
-            var query = BuildQuery(request);
-            if (string.IsNullOrWhiteSpace(query))
+            var config = Plugin.Instance?.Configuration ?? new PluginConfiguration();
+            if (!config.EnableSubtitleCat)
             {
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
+
+            _logger.LogInformation(
+                "SubtitleCat: Search called. Name={Name}, SeriesName={SeriesName}, Season={Season}, Episode={Episode}, Year={Year}, Language={Language}, TwoLetter={TwoLetter}, IsAutomated={IsAutomated}",
+                request.Name,
+                request.SeriesName,
+                request.ParentIndexNumber,
+                request.IndexNumber,
+                request.ProductionYear,
+                request.Language,
+                request.TwoLetterISOLanguageName,
+                request.IsAutomated);
+
+            var mediaKey = LocalSubtitleDetector.ComputeMediaKey(request.MediaPath);
+            var requestedLanguage = request.Language;
+            var requestedTwoLetter = request.TwoLetterISOLanguageName;
+
+            if (request.IsAutomated && VideoDurationProbe.IsPromotionalSpamVideo(request.MediaPath))
+            {
+                _logger.LogInformation(
+                    "SubtitleCat: skipping automated search for promotional/ad clip {MediaPath}.",
+                    request.MediaPath);
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
+
+            if (request.IsAutomated
+                && config.SkipHardcodedChineseSuffixes
+                && LanguageMap.IsChineseCode(requestedLanguage ?? requestedTwoLetter)
+                && MediaCodeExtractor.HasHardcodedChineseSuffix(request.MediaPath))
+            {
+                _logger.LogInformation(
+                    "SubtitleCat: skipping automated search for {MediaPath}; filename carries a hardcoded-Chinese marker.",
+                    request.MediaPath);
+                return Array.Empty<RemoteSubtitleInfo>();
+            }
+
+            // Duplicate download guard for automated tasks (never blocks manual UI searches).
+            if (request.IsAutomated && config.SkipIfSubtitleExists)
+            {
+                var existing = LocalSubtitleDetector.FindExistingSubtitle(
+                    request.MediaPath,
+                    requestedLanguage,
+                    requestedTwoLetter);
+                if (existing is not null)
+                {
+                    _logger.LogInformation(
+                        "SubtitleCat: skipping automated search for {MediaPath}; matching local subtitle already exists: {Existing}",
+                        request.MediaPath,
+                        existing);
+                    return Array.Empty<RemoteSubtitleInfo>();
+                }
+
+                var trackingLang = !string.IsNullOrWhiteSpace(requestedLanguage)
+                    ? requestedLanguage
+                    : requestedTwoLetter;
+                if (_recentDownloads.WasRecentlyDownloaded(mediaKey, trackingLang))
+                {
+                    _logger.LogInformation(
+                        "SubtitleCat: skipping automated search for {MediaPath}; language {Language} was already downloaded recently.",
+                        request.MediaPath,
+                        trackingLang);
+                    return Array.Empty<RemoteSubtitleInfo>();
+                }
+            }
+
+            var queries = SearchQueryBuilder.Create(
+                request.Name,
+                request.MediaPath,
+                request.SeriesName,
+                request.ParentIndexNumber,
+                request.IndexNumber,
+                request.ProductionYear,
+                config.AllowParentFolderCodeFallback);
+
+            var localMeta = ReleaseMetadataParser.Parse(request.MediaPath);
+            var trustedCodes = MediaCodeExtractor.ExtractTrustedCodes(
+                request.MediaPath,
+                request.Name,
+                config.AllowParentFolderCodeFallback);
+            var primaryCode = trustedCodes.Count > 0 ? trustedCodes[0] : null;
+            var localVideoDurationMs = VideoDurationProbe.ProbeDurationMs(request.MediaPath);
+            var folderContext = config.AllowParentFolderCodeFallback
+                ? SearchQueryBuilder.ExtractFolderSearchContext(request.MediaPath, trustedCodes)
+                : FolderSearchContext.Empty;
+
+            _logger.LogInformation(
+                "SubtitleCat: trusted media codes = [{MediaCodes}], durationMs = {DurationMs}; query plan = {Queries}",
+                string.Join(", ", trustedCodes),
+                localVideoDurationMs?.ToString(CultureInfo.InvariantCulture) ?? "<unknown>",
+                string.Join(" | ", queries));
+
+            if (queries.Count == 0)
+            {
+                _logger.LogWarning("SubtitleCat: Search returned no query.");
                 return Array.Empty<RemoteSubtitleInfo>();
             }
 
             var client = CreateClient();
-            var maxCandidates = Math.Max(1, Plugin.Instance?.Configuration.MaxCandidates ?? 5);
-
-            var candidates = await client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
-            if (candidates.Count == 0)
-            {
-                _logger.LogDebug("SubtitleCat: no search results for \"{Query}\"", query);
-                return Array.Empty<RemoteSubtitleInfo>();
-            }
-
-            var ranked = RankByTitleSimilarity(candidates, query).Take(maxCandidates).ToList();
-
+            var maxCandidates = Math.Max(1, config.MaxCandidates);
+            var maxPerLanguage = request.IsAutomated
+                ? 1
+                : Math.Max(1, config.MaxPerLanguage);
             var results = new List<RemoteSubtitleInfo>();
-            foreach (var candidate in ranked)
+            var seenUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var perLanguage = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var fallbackUrlsByLanguage = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+
+            var effectiveSeason = request.ParentIndexNumber ?? localMeta.Season;
+            var effectiveEpisode = request.IndexNumber ?? localMeta.Episode;
+            var effectiveYear = request.ProductionYear ?? localMeta.Year ?? folderContext.Year;
+            var hasLanguageFilter = !string.IsNullOrWhiteSpace(requestedLanguage)
+                                    || !string.IsNullOrWhiteSpace(requestedTwoLetter);
+
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                for (var queryIndex = 0; queryIndex < queries.Count; queryIndex++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var query = queries[queryIndex];
+                    var isCodeQuery = IsMediaCodeQuery(query, trustedCodes);
 
-                IReadOnlyList<LanguageEntry> languages;
-                try
-                {
-                    languages = await client.GetLanguagesAsync(candidate.DetailUrl, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
-                {
-                    _logger.LogWarning(ex, "SubtitleCat: failed to load detail page {Url}", candidate.DetailUrl);
-                    continue;
-                }
+                    _logger.LogInformation(
+                        "SubtitleCat: Search query #{Index}/{Total} ({Type}) = \"{Query}\"",
+                        queryIndex + 1,
+                        queries.Count,
+                        isCodeQuery ? "MEDIA_CODE" : "TITLE",
+                        query);
 
-                foreach (var lang in languages)
-                {
-                    if (!lang.HasSubtitle)
+                    var candidates = await client.SearchAsync(query, cancellationToken).ConfigureAwait(false);
+                    _logger.LogInformation(
+                        "SubtitleCat: SearchAsync returned {Count} candidates for \"{Query}\"",
+                        candidates.Count,
+                        query);
+
+                    if (candidates.Count == 0)
                     {
                         continue;
                     }
 
-                    if (!string.IsNullOrEmpty(request.Language) && !LanguageMap.Matches(lang.Code, request.Language))
+                    var rankingContext = new SubtitleRankingContext
                     {
+                        Query = query,
+                        IsCodeQuery = isCodeQuery,
+                        MediaCode = primaryCode,
+                        AllowedMediaCodes = trustedCodes,
+                        Season = effectiveSeason,
+                        Episode = effectiveEpisode,
+                        Year = effectiveYear,
+                        RequestedLanguage = requestedLanguage,
+                        RequestedTwoLetter = requestedTwoLetter,
+                        LocalMedia = localMeta,
+                    };
+
+                    var ranked = SubtitleRanker.Rank(candidates, rankingContext, config)
+                        .Take(maxCandidates)
+                        .ToList();
+
+                    if (ranked.Count == 0)
+                    {
+                        _logger.LogWarning(
+                            "SubtitleCat: subtitlecat.com returned {Count} row(s) for \"{Query}\" but none passed accuracy filtering; ignoring them.",
+                            candidates.Count,
+                            query);
                         continue;
                     }
 
-                    var threeLetter = LanguageMap.ToThreeLetter(lang.Code) ?? request.Language ?? lang.Code;
-                    var token = EncodeToken(lang.DownloadUrl!, threeLetter);
+                    var queryResultCountBefore = results.Count;
 
-                    results.Add(new RemoteSubtitleInfo
+                    foreach (var candidate in ranked)
                     {
-                        Id = token,
-                        ProviderName = Name,
-                        Name = candidate.Title,
-                        Format = "srt",
-                        ThreeLetterISOLanguageName = threeLetter,
-                        IsHashMatch = false,
-                        Forced = false,
-                    });
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        var isExactCodeMatch = trustedCodes.Count > 0
+                            && MediaCodeExtractor.ContainsAnyMatchingCode(trustedCodes, candidate.Title);
+
+                        _logger.LogDebug(
+                            "SubtitleCat: candidate title=\"{Title}\", url={Url}, source={Source}, codeMatch={CodeMatch}",
+                            candidate.Title,
+                            candidate.DetailUrl,
+                            candidate.SourceLanguage ?? "<unknown>",
+                            isExactCodeMatch);
+
+                        IReadOnlyList<LanguageEntry> languages;
+                        try
+                        {
+                            languages = await client.GetLanguagesAsync(candidate.DetailUrl, cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+                        {
+                            _logger.LogWarning(ex, "SubtitleCat: failed to load detail page {Url}", candidate.DetailUrl);
+                            continue;
+                        }
+
+                        var orderedLanguages = languages
+                            .Where(l => l.HasSubtitle)
+                            .Where(l => !hasLanguageFilter || LanguageMap.Matches(l.Code, requestedLanguage, requestedTwoLetter))
+                            .Where(l => LanguageMap.AllowedByChinesePreference(l.Code, requestedLanguage, config.ChineseVariantPreference))
+                            .OrderBy(l => LanguageMap.ChinesePreferenceOrder(l.Code, requestedLanguage, config.ChineseVariantPreference))
+                            .ToList();
+
+                        foreach (var lang in orderedLanguages)
+                        {
+                            if (!seenUrls.Add(lang.DownloadUrl!))
+                            {
+                                continue;
+                            }
+
+                            var outputLanguage = LanguageMap.ResolveOutputLanguage(lang.Code, requestedLanguage);
+                            var bucketKey = LanguageMap.ToThreeLetter(outputLanguage) ?? outputLanguage;
+
+                            perLanguage.TryGetValue(bucketKey, out var alreadyOffered);
+                            if (alreadyOffered >= maxPerLanguage)
+                            {
+                                // Collect up to 2 backup URLs per language bucket when maxPerLanguage == 1
+                                // so GetSubtitles can fall back if candidate #1 fails duration/content checks.
+                                if (maxPerLanguage == 1)
+                                {
+                                    if (!fallbackUrlsByLanguage.TryGetValue(bucketKey, out var fbList))
+                                    {
+                                        fbList = new List<string>();
+                                        fallbackUrlsByLanguage[bucketKey] = fbList;
+                                    }
+
+                                    if (fbList.Count < 2)
+                                    {
+                                        fbList.Add(lang.DownloadUrl!);
+                                    }
+                                }
+
+                                continue;
+                            }
+
+                            perLanguage[bucketKey] = alreadyOffered + 1;
+
+                            bool? machineTranslated = null;
+                            if (!string.IsNullOrWhiteSpace(candidate.SourceLanguage))
+                            {
+                                machineTranslated = !LanguageMap.EnglishNameMatches(
+                                    candidate.SourceLanguage,
+                                    requestedLanguage ?? lang.Code,
+                                    requestedTwoLetter);
+                            }
+
+                            var token = EncodeToken(lang.DownloadUrl!, outputLanguage, mediaKey, localVideoDurationMs, null);
+                            results.Add(new RemoteSubtitleInfo
+                            {
+                                Id = token,
+                                ProviderName = Name,
+                                Name = BuildDisplayName(candidate, lang, machineTranslated),
+                                Comment = BuildComment(candidate, machineTranslated),
+                                Format = "srt",
+                                ThreeLetterISOLanguageName = outputLanguage,
+                                DownloadCount = candidate.Downloads,
+                                CommunityRating = candidate.IsRatedGood ? 10f : (candidate.IsRatedBad ? 1f : (float?)null),
+                                MachineTranslated = machineTranslated,
+                                IsHashMatch = isExactCodeMatch,
+                                Forced = false,
+                            });
+                        }
+
+                        var haveEnoughBackups = maxPerLanguage > 1
+                            || fallbackUrlsByLanguage.Values.Any(v => v.Count >= 1);
+                        if (hasLanguageFilter && results.Count - queryResultCountBefore >= maxPerLanguage && haveEnoughBackups)
+                        {
+                            break;
+                        }
+                    }
+
+                    // Attach collected fallback URLs to single-result tokens.
+                    if (maxPerLanguage == 1 && fallbackUrlsByLanguage.Count > 0)
+                    {
+                        for (var i = 0; i < results.Count; i++)
+                        {
+                            var info = results[i];
+                            var bucketKey = LanguageMap.ToThreeLetter(info.ThreeLetterISOLanguageName) ?? info.ThreeLetterISOLanguageName;
+                            if (bucketKey is not null
+                                && fallbackUrlsByLanguage.TryGetValue(bucketKey, out var fbUrls)
+                                && fbUrls.Count > 0)
+                            {
+                                var decoded = DecodeToken(info.Id);
+                                if (decoded.FallbackUrls is null || decoded.FallbackUrls.Count == 0)
+                                {
+                                    info.Id = EncodeToken(decoded.Url, decoded.Language, decoded.MediaKey, decoded.VideoDurationMs, fbUrls);
+                                }
+                            }
+                        }
+                    }
+
+                    var added = results.Count - queryResultCountBefore;
+                    _logger.LogInformation(
+                        "SubtitleCat: query #{Index} added {Added} subtitle result(s); total={TotalResults}",
+                        queryIndex + 1,
+                        added,
+                        results.Count);
+
+                    if (added > 0 && hasLanguageFilter)
+                    {
+                        break;
+                    }
+
+                    if (isCodeQuery && added > 0)
+                    {
+                        break;
+                    }
                 }
+
+                _logger.LogInformation("SubtitleCat: Search completed. Returning {Count} subtitle candidates.", results.Count);
+                return results;
             }
-
-            return results;
+            catch (OperationCanceledException)
+            {
+                _logger.LogDebug("SubtitleCat: Search cancelled.");
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "SubtitleCat: Search failed.");
+                throw;
+            }
         }
 
         /// <inheritdoc />
         public async Task<SubtitleResponse> GetSubtitles(string id, CancellationToken cancellationToken)
         {
+            _logger.LogInformation("SubtitleCat: GetSubtitles called.");
+
             var token = DecodeToken(id);
             var client = CreateClient();
 
-            var bytes = await client.DownloadSubtitleAsync(token.Url, cancellationToken).ConfigureAwait(false);
-            if (bytes is null)
+            var urls = new List<string> { token.Url };
+            if (token.FallbackUrls is not null)
             {
-                throw new InvalidOperationException($"SubtitleCat: could not download subtitle from {token.Url}");
+                foreach (var fb in token.FallbackUrls)
+                {
+                    if (!string.IsNullOrWhiteSpace(fb) && !urls.Contains(fb, StringComparer.OrdinalIgnoreCase))
+                    {
+                        urls.Add(fb);
+                    }
+                }
             }
 
-            return new SubtitleResponse
+            foreach (var url in urls)
             {
-                Format = "srt",
-                Language = token.Language,
-                Stream = new MemoryStream(bytes),
-            };
+                cancellationToken.ThrowIfCancellationRequested();
+                _logger.LogInformation("SubtitleCat: downloading subtitle. Language={Language}, Url={Url}", token.Language, url);
+
+                var bytes = await client.DownloadValidatedSubtitleAsync(
+                    url,
+                    token.VideoDurationMs,
+                    token.Language,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (bytes is not null)
+                {
+                    _recentDownloads.RecordDownload(token.MediaKey, token.Language);
+                    _logger.LogInformation("SubtitleCat: subtitle download validated & completed. Bytes={Bytes}", bytes.Length);
+
+                    return new SubtitleResponse
+                    {
+                        Format = "srt",
+                        Language = token.Language,
+                        Stream = new MemoryStream(bytes),
+                    };
+                }
+            }
+
+            throw new InvalidOperationException($"SubtitleCat: no valid SRT subtitle passed verification from {token.Url}");
+        }
+
+        private static bool IsMediaCodeQuery(string query, IReadOnlyList<string> trustedCodes)
+        {
+            if (trustedCodes is null || trustedCodes.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var code in trustedCodes)
+            {
+                if (string.Equals(query, code, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+
+                var fc2Digits = MediaCodeExtractor.ExtractFc2Digits(code);
+                if (!string.IsNullOrWhiteSpace(fc2Digits)
+                    && string.Equals(query, fc2Digits, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private SubtitleCatClient CreateClient()
@@ -143,78 +452,58 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
             return new SubtitleCatClient(httpClient, _logger);
         }
 
-        private static string BuildQuery(SubtitleSearchRequest request)
+        private static string BuildDisplayName(TitleSearchResult candidate, LanguageEntry language, bool? machineTranslated)
         {
-            if (!string.IsNullOrWhiteSpace(request.SeriesName) && request.ParentIndexNumber.HasValue && request.IndexNumber.HasValue)
+            var sb = new StringBuilder(candidate.Title);
+            sb.Append(" [").Append(language.DisplayName).Append(']');
+
+            if (machineTranslated == false)
             {
-                return string.Format(
-                    CultureInfo.InvariantCulture,
-                    "{0} S{1:D2}E{2:D2}",
-                    request.SeriesName,
-                    request.ParentIndexNumber.Value,
-                    request.IndexNumber.Value);
+                sb.Append(" · original");
+            }
+            else if (machineTranslated == true && !string.IsNullOrWhiteSpace(candidate.SourceLanguage))
+            {
+                sb.Append(" · from ").Append(candidate.SourceLanguage);
             }
 
-            if (!string.IsNullOrWhiteSpace(request.Name))
+            if (candidate.IsRatedGood)
             {
-                return request.ProductionYear.HasValue
-                    ? $"{request.Name} {request.ProductionYear.Value}"
-                    : request.Name!;
+                sb.Append(" · rated good");
             }
 
-            return string.Empty;
-        }
-
-        /// <summary>
-        /// Cheap relevance ranking: normalize both strings (lowercase, strip
-        /// punctuation/whitespace) and sort candidates by how much of the
-        /// query's normalized text appears as a contiguous run in the
-        /// title. This is deliberately simple - subtitlecat's own search
-        /// already does the heavy lifting; this just avoids opening
-        /// obviously-unrelated rows first when the result list is long.
-        /// </summary>
-        private static IEnumerable<TitleSearchResult> RankByTitleSimilarity(IReadOnlyList<TitleSearchResult> candidates, string query)
-        {
-            var normalizedQuery = Normalize(query);
-
-            return candidates
-                .Select(c => (Result: c, Score: SimilarityScore(Normalize(c.Title), normalizedQuery)))
-                .OrderByDescending(t => t.Score)
-                .Select(t => t.Result);
-        }
-
-        private static int SimilarityScore(string title, string query)
-        {
-            if (title.Contains(query, StringComparison.Ordinal))
+            if (candidate.Downloads is int downloads && downloads > 0)
             {
-                return 1000 - Math.Abs(title.Length - query.Length);
+                sb.Append(" · ").Append(downloads.ToString(CultureInfo.InvariantCulture)).Append(" downloads");
             }
 
-            var queryTokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            return queryTokens.Count(t => title.Contains(t, StringComparison.Ordinal));
-        }
-
-        private static string Normalize(string value)
-        {
-            var sb = new StringBuilder(value.Length);
-            foreach (var ch in value.ToLowerInvariant())
+            if (candidate.SizeBytes is long size && size > 0)
             {
-                if (char.IsLetterOrDigit(ch))
-                {
-                    sb.Append(ch);
-                }
-                else if (sb.Length > 0 && sb[^1] != ' ')
-                {
-                    sb.Append(' ');
-                }
+                sb.Append(" · ").Append(Math.Max(1, size / 1024).ToString(CultureInfo.InvariantCulture)).Append(" KB");
             }
 
-            return sb.ToString().Trim();
+            return sb.ToString();
         }
 
-        private static string EncodeToken(string url, string language)
+        private static string? BuildComment(TitleSearchResult candidate, bool? machineTranslated)
         {
-            var payload = JsonSerializer.Serialize(new SubtitleToken(url, language));
+            if (string.IsNullOrWhiteSpace(candidate.SourceLanguage))
+            {
+                return null;
+            }
+
+            return machineTranslated == false
+                ? $"Original subtitle ({candidate.SourceLanguage})"
+                : $"Translated from {candidate.SourceLanguage}";
+        }
+
+        private static string EncodeToken(
+            string url,
+            string language,
+            string? mediaKey,
+            long? videoDurationMs,
+            IReadOnlyList<string>? fallbackUrls)
+        {
+            var payload = JsonSerializer.Serialize(new SubtitleToken(url, language, mediaKey, videoDurationMs, fallbackUrls));
             return Convert.ToBase64String(Encoding.UTF8.GetBytes(payload));
         }
 
@@ -225,6 +514,11 @@ namespace Jellyfin.Plugin.SubtitleCat.Providers
                    ?? throw new InvalidOperationException("SubtitleCat: malformed subtitle id.");
         }
 
-        private sealed record SubtitleToken(string Url, string Language);
+        private sealed record SubtitleToken(
+            string Url,
+            string Language,
+            string? MediaKey = null,
+            long? VideoDurationMs = null,
+            IReadOnlyList<string>? FallbackUrls = null);
     }
 }

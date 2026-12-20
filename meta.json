@@ -2,14 +2,16 @@
   "category": "Subtitles",
   "guid": "f9a1f5c2-6b1e-4b7a-9b7a-1c9a2f7e2b31",
   "name": "SubtitleCat",
-  "description": "Search and download subtitles from subtitlecat.com.",
-  "overview": "Search and download subtitles from subtitlecat.com. No account or API key required.",
-  "owner": "you",
-  "version": "1.0.0.0",
+  "description": "Search and download subtitles from Thunder (Xunlei) and subtitlecat.com.",
+  "overview": "Search and download subtitles from Thunder (Xunlei) CID/name search and subtitlecat.com. No account or API key required.",
+  "owner": "baigougou",
+  "repositoryUrl": "https://github.com/baigougou/subcat",
+  "repositoryName": "baigougou/subcat",
+  "version": "1.2.0.0",
   "targetAbi": "10.10.0.0",
   "framework": "net8.0",
   "status": "Active",
   "autoUpdate": false,
   "imageUrl": "",
-  "changelog": "Initial release."
+  "changelog": "1.2.0.0 - Major AV/JAV subtitle accuracy upgrade: probe local MP4/MKV duration for exact timeline matching (fixes private .ass drift & truncated half-subs), add smart parent/grandparent folder code & descriptive folder-title search, block false/low-fingerprint CID cross-matches, register .NET 8 GB18030/GBK CodePages encoding, block AcPlay/Bilibili danmaku .ass & Whisper repetition stubs, skip bundled promotional ad clips, and support 2-digit/S-series uncensored codes (CW3D2BD-04, LAFBD-56, MKBD-S94)."
 }
